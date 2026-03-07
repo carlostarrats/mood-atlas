@@ -1,0 +1,6 @@
+node_modules
+dist
+.env
+.lastfm-cache.json
+.itunes-cache.json
+.deezer-cache.json
