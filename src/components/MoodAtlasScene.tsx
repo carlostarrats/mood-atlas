@@ -1,6 +1,6 @@
-import React, { useState, useRef, useEffect, useCallback, Component, ErrorInfo, ReactNode } from 'react';
+import React, { useState, useRef, useEffect, useCallback, useMemo, Component, ErrorInfo, ReactNode } from 'react';
 import { Canvas, useFrame, useThree } from '@react-three/fiber';
-import { OrbitControls, PerspectiveCamera, Billboard, Stars } from '@react-three/drei';
+import { OrbitControls, PerspectiveCamera, Billboard } from '@react-three/drei';
 import { OrbitControls as OrbitControlsImpl } from 'three-stdlib';
 import SongGalaxy, { GalaxyControls } from './SongGalaxy';
 import EmotionSidebar from './EmotionSidebar';
@@ -386,6 +386,28 @@ const CameraAnimator: React.FC<{
   return null;
 };
 
+// Milky Way cubemap skybox (from andrewdcampbell/galaxy-sim)
+const MilkyWaySkybox: React.FC<{ visible: boolean }> = ({ visible }) => {
+  const { scene } = useThree();
+  const cubemap = useMemo(() => {
+    const loader = new THREE.CubeTextureLoader();
+    loader.setPath('/cubemaps/');
+    const tex = loader.load([
+      'GalaxyTex_PositiveX.jpg', 'GalaxyTex_NegativeX.jpg',
+      'GalaxyTex_PositiveY.jpg', 'GalaxyTex_NegativeY.jpg',
+      'GalaxyTex_PositiveZ.jpg', 'GalaxyTex_NegativeZ.jpg',
+    ]);
+    return tex;
+  }, []);
+
+  useEffect(() => {
+    scene.background = visible ? cubemap : null;
+    return () => { scene.background = null; };
+  }, [visible, cubemap, scene]);
+
+  return null;
+};
+
 interface ExamineMode {
   emotion: string;
   color: string;
@@ -671,8 +693,8 @@ const MoodAtlasScene: React.FC<MoodAtlasSceneProps> = ({
 
         <SceneReadyNotifier onReady={onReady} />
 
-        {/* Background starfield */}
-        {!isExamining && <Stars radius={20000} depth={80} count={3000} factor={80} saturation={0.2} fade speed={0.3} />}
+        {/* Milky Way cubemap skybox */}
+        <MilkyWaySkybox visible={!isExamining} />
 
         {/* Camera animation */}
         <CameraAnimator 
