@@ -211,19 +211,22 @@ function makeCloudTexture(): THREE.Texture {
 
 // ── Color functions (from app.js) ───────────────────────────────────
 
-function colorStar(massFactor: number): [number, number, number] {
-  if (massFactor < 0.002) {
-    return [0.9 + 0.1 * Math.random(), 0.4 + 0.4 * Math.random(), 0.4 + 0.4 * Math.random()];
-  } else if (massFactor < 0.004) {
-    return [0.5 + 0.1 * Math.random(), 0.5 + 0.2 * Math.random(), 0.9 + 0.1 * Math.random()];
-  }
-  const v = 0.6 + 0.4 * massFactor;
-  return [v, v, 0.5 + 0.3 * massFactor];
+// Distance-based coloring: white core → blue/purple edges with soft fade
+function colorStarByDistance(dist: number, maxDist: number): [number, number, number] {
+  const t = Math.min(1, dist / maxDist); // 0 = center, 1 = edge
+  // Core: warm white (1, 0.95, 0.85) → Mid: light blue (0.6, 0.6, 1.0) → Edge: purple (0.4, 0.2, 0.8)
+  const r = 1.0 - t * 0.6 + Math.random() * 0.05;
+  const g = 0.95 - t * 0.75 + Math.random() * 0.05;
+  const b = 0.85 + t * 0.15 + Math.random() * 0.05;
+  // Fade brightness at edges for blur effect
+  const fade = 1.0 - t * 0.5;
+  return [r * fade, g * fade, b * fade];
 }
 
 function colorGasCloud(): [number, number, number] {
   const color = new THREE.Color();
-  color.setHSL(0.665 + Math.random() * 0.335, 0.9, 0.5 + 0.5 * Math.random());
+  // Blue-purple range (hue 0.65–0.82) for nebula glow
+  color.setHSL(0.65 + Math.random() * 0.17, 0.8, 0.4 + 0.4 * Math.random());
   return [color.r, color.g, color.b];
 }
 
@@ -252,6 +255,7 @@ const SongGalaxy: React.FC<SongGalaxyProps> = ({
   const meshRef = useRef<THREE.InstancedMesh>(null);
   const starsRef = useRef<THREE.Points>(null);
   const gasRef = useRef<THREE.Points>(null);
+  const glowRef = useRef<THREE.Points>(null);
   const hoveredIdx = useRef(-1);
   const { raycaster, pointer, camera } = useThree();
 
@@ -295,18 +299,23 @@ const SongGalaxy: React.FC<SongGalaxyProps> = ({
     gravityVfx.updateForces(bodiesVfx.length, G * 0.5);
     gravityGas.updateForces(bodiesGas.length, G * 0.5);
 
-    // Color arrays
+    // Color arrays — distance-based gradient: white core → blue/purple edges
+    const side = 4300;
+    const maxDist = side * 0.6; // effective galaxy radius for color gradient
+
     const starColors = new Float32Array(BODYCOUNT * 3);
     for (let i = 0; i < BODYCOUNT; i++) {
-      const mf = bodies[i].mass / TYPICAL_STAR_MASS;
-      const [r, g, b] = colorStar(mf);
+      const p = bodies[i].position;
+      const dist = Math.sqrt(p.x * p.x + p.z * p.z);
+      const [r, g, b] = colorStarByDistance(dist, maxDist);
       starColors[i * 3] = r; starColors[i * 3 + 1] = g; starColors[i * 3 + 2] = b;
     }
 
     const vfxColors = new Float32Array(BODYCOUNT_VFX * 3);
     for (let i = 0; i < BODYCOUNT_VFX; i++) {
-      const mf = bodiesVfx[i].mass / TYPICAL_STAR_MASS;
-      const [r, g, b] = colorStar(mf);
+      const p = bodiesVfx[i].position;
+      const dist = Math.sqrt(p.x * p.x + p.z * p.z);
+      const [r, g, b] = colorStarByDistance(dist, maxDist);
       vfxColors[i * 3] = r; vfxColors[i * 3 + 1] = g; vfxColors[i * 3 + 2] = b;
     }
 
@@ -319,30 +328,61 @@ const SongGalaxy: React.FC<SongGalaxyProps> = ({
     return { bodies, bodiesVfx, bodiesGas, gravityMain, gravityVfx, gravityGas, starColors, vfxColors, gasColors };
   }, []);
 
-  // ── Star VFX geometry ───────────────────────────────────────────
+  // ── Star VFX geometry (per-particle size: small/sharp center, large/soft edges) ──
   const vfxGeo = useMemo(() => {
     const geo = new THREE.BufferGeometry();
     const pos = new Float32Array(BODYCOUNT_VFX * 3);
+    const sizes = new Float32Array(BODYCOUNT_VFX);
+    const side = 4300;
+    const maxDist = side * 0.6;
     for (let i = 0; i < BODYCOUNT_VFX; i++) {
-      pos[i * 3] = sim.bodiesVfx[i].position.x;
-      pos[i * 3 + 1] = sim.bodiesVfx[i].position.y;
-      pos[i * 3 + 2] = sim.bodiesVfx[i].position.z;
+      const p = sim.bodiesVfx[i].position;
+      pos[i * 3] = p.x;
+      pos[i * 3 + 1] = p.y;
+      pos[i * 3 + 2] = p.z;
+      const dist = Math.sqrt(p.x * p.x + p.z * p.z);
+      const t = Math.min(1, dist / maxDist);
+      // Center: small (30) = sharp/crisp. Edges: large (160) = soft/blurry
+      sizes[i] = 30 + t * 130;
     }
     geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
     geo.setAttribute('color', new THREE.BufferAttribute(sim.vfxColors, 3));
+    geo.setAttribute('aSize', new THREE.BufferAttribute(sizes, 1));
     return geo;
   }, [sim]);
 
-  const vfxMat = useMemo(() => new THREE.PointsMaterial({
-    size: 80,
-    map: starSmallTex,
-    blending: THREE.AdditiveBlending,
-    depthTest: false,
-    transparent: true,
-    opacity: 0,
-    vertexColors: true,
-    sizeAttenuation: true,
-  }), [starSmallTex]);
+  const vfxMat = useMemo(() => {
+    const mat = new THREE.ShaderMaterial({
+      uniforms: {
+        uMap: { value: starSmallTex },
+        uOpacity: { value: 0 },
+      },
+      vertexShader: `
+        attribute float aSize;
+        varying vec3 vColor;
+        void main() {
+          vColor = color;
+          vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
+          gl_PointSize = aSize * (300.0 / -mvPos.z);
+          gl_Position = projectionMatrix * mvPos;
+        }
+      `,
+      fragmentShader: `
+        uniform sampler2D uMap;
+        uniform float uOpacity;
+        varying vec3 vColor;
+        void main() {
+          vec4 tex = texture2D(uMap, gl_PointCoord);
+          gl_FragColor = vec4(vColor * tex.rgb, tex.a * uOpacity);
+        }
+      `,
+      blending: THREE.AdditiveBlending,
+      depthTest: false,
+      transparent: true,
+      vertexColors: true,
+    });
+    return mat;
+  }, [starSmallTex]);
 
   // ── Gas geometry ────────────────────────────────────────────────
   const gasGeo = useMemo(() => {
@@ -359,15 +399,42 @@ const SongGalaxy: React.FC<SongGalaxyProps> = ({
   }, [sim]);
 
   const gasMat = useMemo(() => new THREE.PointsMaterial({
-    size: 900,
+    size: 1100,
     map: cloudTex,
     blending: THREE.NormalBlending,
     depthTest: false,
     transparent: true,
-    opacity: 0.18,
+    opacity: 0.28,
     vertexColors: true,
     sizeAttenuation: true,
   }), [cloudTex]);
+
+  // ── Glow sprites behind song orbs (AdditiveBlending, large soft sprites) ──
+  const starLargeTex = useMemo(() => makeStarTexture(64, 0.1), []);
+
+  const glowGeo = useMemo(() => {
+    const geo = new THREE.BufferGeometry();
+    const pos = new Float32Array(BODYCOUNT * 3);
+    for (let i = 0; i < BODYCOUNT; i++) {
+      pos[i * 3] = sim.bodies[i].position.x;
+      pos[i * 3 + 1] = sim.bodies[i].position.y;
+      pos[i * 3 + 2] = sim.bodies[i].position.z;
+    }
+    geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    geo.setAttribute('color', new THREE.BufferAttribute(sim.starColors, 3));
+    return geo;
+  }, [sim]);
+
+  const glowMat = useMemo(() => new THREE.PointsMaterial({
+    size: 140,
+    map: starLargeTex,
+    blending: THREE.AdditiveBlending,
+    depthTest: false,
+    transparent: true,
+    opacity: 0,
+    vertexColors: true,
+    sizeAttenuation: true,
+  }), [starLargeTex]);
 
   // ── Song orbs mapped to large star positions ────────────────────
   const sortedSongs = useMemo(() =>
@@ -459,7 +526,17 @@ const SongGalaxy: React.FC<SongGalaxyProps> = ({
         pos.setXYZ(i, sim.bodiesVfx[i].position.x, sim.bodiesVfx[i].position.y, sim.bodiesVfx[i].position.z);
       }
       pos.needsUpdate = true;
-      (starsRef.current.material as THREE.PointsMaterial).opacity = cfg.vfxOpacity;
+      (starsRef.current.material as THREE.ShaderMaterial).uniforms.uOpacity.value = cfg.vfxOpacity;
+    }
+
+    // Update glow sprite positions (behind song orbs)
+    if (glowRef.current) {
+      const pos = glowRef.current.geometry.attributes.position as THREE.BufferAttribute;
+      for (let i = 0; i < BODYCOUNT; i++) {
+        pos.setXYZ(i, sim.bodies[i].position.x, sim.bodies[i].position.y, sim.bodies[i].position.z);
+      }
+      pos.needsUpdate = true;
+      (glowRef.current.material as THREE.PointsMaterial).opacity = cfg.starOpacity;
     }
 
     // Update gas positions
@@ -543,6 +620,7 @@ const SongGalaxy: React.FC<SongGalaxyProps> = ({
   return (
     <group>
       <points ref={gasRef} geometry={gasGeo} material={gasMat} />
+      <points ref={glowRef} geometry={glowGeo} material={glowMat} />
       <points ref={starsRef} geometry={vfxGeo} material={vfxMat} />
       <instancedMesh
         ref={meshRef}
