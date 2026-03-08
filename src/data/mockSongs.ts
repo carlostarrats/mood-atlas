@@ -231,7 +231,7 @@ export const emotionColors: Record<string, string> = {
 
 // Energy to size mapping
 export const getNodeSize = (energy: number): number => {
-  return 0.01 + (energy * 0.02); // Range from 0.01 to 0.03 (tiny!)
+  return 0.06 + (energy * 0.06); // Range from 0.06 to 0.12
 };
 
 // Generate layered emotional analysis

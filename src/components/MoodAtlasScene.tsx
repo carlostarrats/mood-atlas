@@ -1,11 +1,12 @@
 import React, { useState, useRef, useEffect, useCallback, Component, ErrorInfo, ReactNode } from 'react';
 import { Canvas, useFrame, useThree } from '@react-three/fiber';
-import { OrbitControls, Environment, PerspectiveCamera, Billboard } from '@react-three/drei';
+import { OrbitControls, PerspectiveCamera, Billboard, Stars } from '@react-three/drei';
 import { OrbitControls as OrbitControlsImpl } from 'three-stdlib';
-import MoodLayers from './MoodLayers';
+import SongGalaxy, { GalaxyControls } from './SongGalaxy';
+import EmotionSidebar from './EmotionSidebar';
 import CityGalaxies from './CityGalaxies';
 import SongDetailPanel from './SongDetailPanel';
-import { Song, generateMoodLayers } from '@/data/mockSongs';
+import { Song } from '@/data/mockSongs';
 import { CityCluster, CityChartSong } from '@/data/cityChartData';
 import { ViewMode } from './Header';
 import { SecurityManager } from '@/utils/security';
@@ -426,6 +427,8 @@ interface MoodAtlasSceneProps {
   selectedCitySong?: CityChartSong | null;
   onCitySongSelect?: (song: CityChartSong | null) => void;
   onReady?: () => void;
+  highlightedEmotion?: string | null;
+  onHighlightEmotion?: (emotion: string | null) => void;
 }
 
 const MoodAtlasScene: React.FC<MoodAtlasSceneProps> = ({
@@ -443,18 +446,17 @@ const MoodAtlasScene: React.FC<MoodAtlasSceneProps> = ({
   selectedCitySong,
   onCitySongSelect,
   onReady,
+  highlightedEmotion,
+  onHighlightEmotion,
 }) => {
   const [targetCameraPos, setTargetCameraPos] = useState<THREE.Vector3 | null>(null);
   const [targetLookAt, setTargetLookAt] = useState<THREE.Vector3 | null>(null);
   const [zoomResetCounter, setZoomResetCounter] = useState(0);
-  const [controlsExpanded, setControlsExpanded] = useState<boolean>(true);
-  const [songsBoxExpanded, setSongsBoxExpanded] = useState<boolean>(true);
   const controlsRef = useRef<OrbitControlsImpl | null>(null);
   const cameraRef = useRef<THREE.PerspectiveCamera | null>(null);
   const hoveredSongRef = useRef<Song | null>(null);
   const hoverInfoRef = useRef<HTMLDivElement>(null);
 
-  const moodLayers = generateMoodLayers(songs);
 
   const handleExamine = (emotion: string, color: string, emotionSongs: Song[]) => {
     onExamine?.(emotion, color, emotionSongs);
@@ -555,8 +557,8 @@ const MoodAtlasScene: React.FC<MoodAtlasSceneProps> = ({
       setTargetCameraPos(new THREE.Vector3(0, 0, 150));
       setTargetLookAt(new THREE.Vector3(0, 0, 0));
     } else {
-      setTargetCameraPos(new THREE.Vector3(0, -15, 0));
-      setTargetLookAt(new THREE.Vector3(0, 30, 0));
+      setTargetCameraPos(new THREE.Vector3(0, 1500, 3500));
+      setTargetLookAt(new THREE.Vector3(0, 0, 0));
     }
   }, [viewMode]);
 
@@ -638,7 +640,7 @@ const MoodAtlasScene: React.FC<MoodAtlasSceneProps> = ({
     ? examineMode.color
     : cityExamineMode
       ? cityExamineMode.city.color
-      : '#1a1a1a';
+      : '#0a0a0f';
 
   const isExamining = examineMode || cityExamineMode;
   const isDiscoverMode = viewMode === 'discover';
@@ -650,10 +652,10 @@ const MoodAtlasScene: React.FC<MoodAtlasSceneProps> = ({
     >
       <CanvasErrorBoundary>
         <Canvas
-          camera={{ position: [0, -15, 0], fov: 60 }}
+          camera={{ position: [0, 1500, 3500], fov: 60 }}
           style={{ background: 'transparent' }}
         >
-        <PerspectiveCamera ref={cameraRef} makeDefault position={[0, -15, 0]} near={0.01} />
+        <PerspectiveCamera ref={cameraRef} makeDefault position={[0, 1500, 3500]} near={1} far={50000} />
         
         {/* Lighting setup */}
         <ambientLight intensity={0.2} />
@@ -669,8 +671,8 @@ const MoodAtlasScene: React.FC<MoodAtlasSceneProps> = ({
 
         <SceneReadyNotifier onReady={onReady} />
 
-        {/* Environment */}
-        <Environment preset="night" />
+        {/* Background starfield */}
+        {!isExamining && <Stars radius={20000} depth={80} count={3000} factor={80} saturation={0.2} fade speed={0.3} />}
 
         {/* Camera animation */}
         <CameraAnimator 
@@ -683,7 +685,7 @@ const MoodAtlasScene: React.FC<MoodAtlasSceneProps> = ({
         {/* Controls */}
         <OrbitControls
           ref={controlsRef}
-          target={[0, 30, 0]}
+          target={[0, 0, 0]}
           enablePan={true}
           enableZoom={false}
           enableRotate={true}
@@ -691,6 +693,8 @@ const MoodAtlasScene: React.FC<MoodAtlasSceneProps> = ({
           dampingFactor={0.05}
           panSpeed={1.5}
           rotateSpeed={1.0}
+          autoRotate={viewMode === 'personal' && !examineMode}
+          autoRotateSpeed={0.2}
           mouseButtons={{
             LEFT: 0,
             RIGHT: 2,
@@ -698,24 +702,18 @@ const MoodAtlasScene: React.FC<MoodAtlasSceneProps> = ({
         />
 
         {/* Linear zoom - constant speed scroll through the scene */}
-        <LinearZoom controlsRef={controlsRef} wheelSpeed={viewMode === 'discover' ? 3 : 2} pinchSpeed={viewMode === 'discover' ? 3.5 : 3} maxIn={viewMode === 'discover' ? 180 : 60} maxOut={30} resetKey={`${viewMode}-${resetTrigger}-${zoomResetCounter}`} disabled={!!targetCameraPos} />
+        <LinearZoom controlsRef={controlsRef} wheelSpeed={viewMode === 'discover' ? 3 : 80} pinchSpeed={viewMode === 'discover' ? 3.5 : 100} maxIn={viewMode === 'discover' ? 180 : 5000} maxOut={viewMode === 'discover' ? 30 : 3000} resetKey={`${viewMode}-${resetTrigger}-${zoomResetCounter}`} disabled={!!targetCameraPos} />
 
-        {/* Personal view - Mood layers */}
+        {/* Personal view - Spinning disc galaxy */}
         <FadeGroup visible={viewMode === 'personal' && !examineMode} fadeOutSpeed={0.25}>
-          {/* Mood layers */}
-          <MoodLayers
-            layers={moodLayers}
+          <SongGalaxy
+            songs={songs}
             onSongClick={handleSongClick}
             onSongHover={handleSongHover}
             selectedSongId={selectedSong?.id}
+            highlightedEmotion={highlightedEmotion}
             onExamine={handleExamine}
           />
-
-          {/* Central light source */}
-          <mesh position={[0, 0, 0]}>
-            <sphereGeometry args={[0.1, 16, 16]} />
-            <meshBasicMaterial color="#ffffff" transparent />
-          </mesh>
         </FadeGroup>
 
         {/* Personal examine mode - grid of songs */}
@@ -763,54 +761,26 @@ const MoodAtlasScene: React.FC<MoodAtlasSceneProps> = ({
         </Canvas>
       </CanvasErrorBoundary>
 
-      {/* UI Overlay - Collapsible on mobile */}
-      <div className="absolute top-32 md:top-20 left-4 z-10 w-64 md:w-80">
-        <div className={`backdrop-blur-md rounded-lg p-4 font-mono text-xs transition-colors duration-500 ease-out ${
-          isExamining
-            ? 'bg-black/10 border border-black text-black'
-            : 'bg-transparent border border-white/20 text-gray-300'
-        }`}>
-          <div
-            className={`font-bold cursor-pointer flex items-center justify-between ${
-              isExamining ? 'text-black hover:text-gray-700' : 'text-white hover:text-gray-300'
-            } ${songsBoxExpanded ? 'mb-2' : ''}`}
-            onClick={() => setSongsBoxExpanded(!songsBoxExpanded)}
-          >
-            <span>
-              {examineMode
-                ? examineMode.emotion
-                : cityExamineMode
-                  ? cityExamineMode.city.city.name
-                  : isDiscoverMode
-                    ? 'City Galaxies'
-                    : 'Mood Atlas'}
-            </span>
-            <span className="text-xs">{songsBoxExpanded ? '−' : '+'}</span>
+      {/* Emotion Sidebar - personal mode only */}
+      {viewMode === 'personal' && (
+        <EmotionSidebar
+          songs={songs}
+          highlightedEmotion={highlightedEmotion ?? null}
+          onHighlightEmotion={onHighlightEmotion ?? (() => {})}
+          onExamine={handleExamine}
+          isExamining={!!examineMode}
+        />
+      )}
+
+      {/* Galaxy tuning controls - personal mode only */}
+      {viewMode === 'personal' && !examineMode && <GalaxyControls />}
+
+      {/* Hover info */}
+      <div className="absolute bottom-4 left-1/2 -translate-x-1/2 z-10">
+        <div ref={hoverInfoRef} className="font-mono text-xs text-center min-h-[48px]">
+          <div className={isExamining ? 'text-black italic' : 'text-gray-500 italic'}>
+            {isDiscoverMode ? 'Hover over a city for info' : 'Hover over a dot for info'}
           </div>
-          {songsBoxExpanded && (
-            <>
-              <div>
-                {examineMode
-                  ? `Songs: ${examineMode.songs.length}`
-                  : cityExamineMode
-                    ? `${cityExamineMode.city.city.country} • ${cityExamineMode.songs.length} songs`
-                    : isDiscoverMode
-                      ? `Cities: ${cityCharts.length}`
-                      : `Layers: ${moodLayers.length} | Songs: ${songs.length}`}
-              </div>
-              {/* Show primary emotion for city examine mode */}
-              {cityExamineMode && (
-                <div className="mt-1">
-                  Mood: {cityExamineMode.city.primaryEmotion}
-                </div>
-              )}
-              <div ref={hoverInfoRef} className={`mt-2 pt-2 h-20 ${isExamining ? 'border-t border-black/30' : 'border-t border-gray-600'}`}>
-                <div className={isExamining ? 'text-black italic' : 'text-gray-500 italic'}>
-                  {isDiscoverMode ? 'Hover over a city for info' : 'Hover over a dot for info'}
-                </div>
-              </div>
-            </>
-          )}
         </div>
       </div>
 
@@ -842,38 +812,6 @@ const MoodAtlasScene: React.FC<MoodAtlasSceneProps> = ({
         />
       )}
 
-      {/* Instructions - positioned at bottom */}
-      <div className="absolute bottom-32 md:bottom-4 left-4 z-10 w-64 md:w-80">
-        <div className={`backdrop-blur-md rounded-lg p-4 font-mono text-xs transition-colors duration-500 ease-out ${
-          isExamining
-            ? 'bg-black/10 border border-black text-black'
-            : 'bg-transparent border border-white/20 text-gray-300'
-        }`}>
-          <div
-            className={`font-bold cursor-pointer flex items-center justify-between ${
-              isExamining ? 'text-black hover:text-gray-700' : 'text-white hover:text-gray-300'
-            } ${controlsExpanded ? 'mb-2' : ''}`}
-            onClick={() => setControlsExpanded(!controlsExpanded)}
-          >
-            <span>Controls</span>
-            <span className="text-xs">{controlsExpanded ? '−' : '+'}</span>
-          </div>
-          {controlsExpanded && (
-            <>
-              <div>• Click {isDiscoverMode ? 'cities' : 'orbs'} to {isDiscoverMode ? 'examine' : 'view details'}</div>
-              <div>• Hover {isDiscoverMode ? 'cities' : 'orbs'} for info</div>
-              <div className={`mt-2 font-bold ${isExamining ? 'text-black' : 'text-white'}`}>Mouse:</div>
-              <div>• Click + drag: rotate</div>
-              <div>• Right-click + drag: pan</div>
-              <div>• Scroll: zoom</div>
-              <div className={`mt-2 font-bold ${isExamining ? 'text-black' : 'text-white'}`}>Trackpad:</div>
-              <div>• Drag: rotate</div>
-              <div>• Two-finger drag: pan</div>
-              <div>• Pinch/spread: zoom</div>
-            </>
-          )}
-        </div>
-      </div>
     </div>
   );
 };
