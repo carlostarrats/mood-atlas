@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect, useCallback, useMemo, Component, ErrorInfo, ReactNode } from 'react';
+import React, { useState, useRef, useEffect, useCallback, Component, ErrorInfo, ReactNode } from 'react';
 import { Canvas, useFrame, useThree } from '@react-three/fiber';
 import { OrbitControls, PerspectiveCamera, Billboard } from '@react-three/drei';
 import { OrbitControls as OrbitControlsImpl } from 'three-stdlib';
@@ -386,24 +386,22 @@ const CameraAnimator: React.FC<{
   return null;
 };
 
-// Milky Way cubemap skybox (from andrewdcampbell/galaxy-sim)
-const MilkyWaySkybox: React.FC<{ visible: boolean }> = ({ visible }) => {
+// Starfield cubemap skybox — Solar System Scope 8K converted to cubemap faces (CC-BY 4.0)
+const StarfieldSkybox: React.FC<{ visible: boolean }> = ({ visible }) => {
   const { scene } = useThree();
-  const cubemap = useMemo(() => {
-    const loader = new THREE.CubeTextureLoader();
-    loader.setPath('/cubemaps/');
-    const tex = loader.load([
-      'GalaxyTex_PositiveX.jpg', 'GalaxyTex_NegativeX.jpg',
-      'GalaxyTex_PositiveY.jpg', 'GalaxyTex_NegativeY.jpg',
-      'GalaxyTex_PositiveZ.jpg', 'GalaxyTex_NegativeZ.jpg',
-    ]);
-    return tex;
-  }, []);
 
   useEffect(() => {
-    scene.background = visible ? cubemap : null;
+    if (!visible) {
+      scene.background = null;
+      return;
+    }
+    const loader = new THREE.CubeTextureLoader();
+    loader.setPath('/starfield/');
+    const tex = loader.load(['px.jpg', 'nx.jpg', 'py.jpg', 'ny.jpg', 'pz.jpg', 'nz.jpg']);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    scene.background = tex;
     return () => { scene.background = null; };
-  }, [visible, cubemap, scene]);
+  }, [visible, scene]);
 
   return null;
 };
@@ -697,8 +695,8 @@ const MoodAtlasScene: React.FC<MoodAtlasSceneProps> = ({
 
         <SceneReadyNotifier onReady={onReady} />
 
-        {/* Milky Way cubemap skybox */}
-        <MilkyWaySkybox visible={!isExamining} />
+        {/* Starfield cubemap skybox */}
+        <StarfieldSkybox visible={!isExamining} />
 
         {/* Camera animation */}
         <CameraAnimator 
@@ -719,8 +717,8 @@ const MoodAtlasScene: React.FC<MoodAtlasSceneProps> = ({
           dampingFactor={0.08}
           panSpeed={2.0}
           rotateSpeed={0.8}
-          autoRotate={viewMode === 'personal' && !examineMode}
-          autoRotateSpeed={0.2}
+          autoRotate={false}
+          autoRotateSpeed={0}
           mouseButtons={{
             LEFT: 0,
             RIGHT: 2,
