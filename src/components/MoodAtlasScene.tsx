@@ -2,7 +2,7 @@ import React, { useState, useRef, useEffect, useCallback, useMemo, Component, Er
 import { Canvas, useFrame, useThree } from '@react-three/fiber';
 import { OrbitControls, PerspectiveCamera, Billboard } from '@react-three/drei';
 import { OrbitControls as OrbitControlsImpl } from 'three-stdlib';
-import SongGalaxy, { GalaxyControls } from './SongGalaxy';
+import SongGalaxy from './SongGalaxy';
 import EmotionSidebar from './EmotionSidebar';
 import CityGalaxies from './CityGalaxies';
 import SongDetailPanel from './SongDetailPanel';
@@ -273,7 +273,7 @@ const LinearZoom: React.FC<{
 
     // Scale speed by distance from target — fast when far, precise when close
     const dist = cam.position.distanceTo(controlsRef.current.target);
-    const scaledSpeed = speed * Math.max(0.5, Math.min(1.2, dist / 120));
+    const scaledSpeed = speed * Math.max(0.5, dist / 120);
     let scaledDelta = delta * scaledSpeed;
 
     // Clamp: positive = zoomed in, negative = zoomed out
@@ -451,6 +451,8 @@ interface MoodAtlasSceneProps {
   onReady?: () => void;
   highlightedEmotion?: string | null;
   onHighlightEmotion?: (emotion: string | null) => void;
+  showEmotionColors?: boolean;
+  onToggleEmotionColors?: () => void;
 }
 
 const MoodAtlasScene: React.FC<MoodAtlasSceneProps> = ({
@@ -470,6 +472,8 @@ const MoodAtlasScene: React.FC<MoodAtlasSceneProps> = ({
   onReady,
   highlightedEmotion,
   onHighlightEmotion,
+  showEmotionColors,
+  onToggleEmotionColors,
 }) => {
   const [targetCameraPos, setTargetCameraPos] = useState<THREE.Vector3 | null>(null);
   const [targetLookAt, setTargetLookAt] = useState<THREE.Vector3 | null>(null);
@@ -712,9 +716,9 @@ const MoodAtlasScene: React.FC<MoodAtlasSceneProps> = ({
           enableZoom={false}
           enableRotate={true}
           enableDamping={true}
-          dampingFactor={0.05}
-          panSpeed={1.5}
-          rotateSpeed={1.0}
+          dampingFactor={0.08}
+          panSpeed={2.0}
+          rotateSpeed={0.8}
           autoRotate={viewMode === 'personal' && !examineMode}
           autoRotateSpeed={0.2}
           mouseButtons={{
@@ -724,19 +728,20 @@ const MoodAtlasScene: React.FC<MoodAtlasSceneProps> = ({
         />
 
         {/* Linear zoom - constant speed scroll through the scene */}
-        <LinearZoom controlsRef={controlsRef} wheelSpeed={viewMode === 'discover' ? 3 : 80} pinchSpeed={viewMode === 'discover' ? 3.5 : 100} maxIn={viewMode === 'discover' ? 180 : 5000} maxOut={viewMode === 'discover' ? 30 : 3000} resetKey={`${viewMode}-${resetTrigger}-${zoomResetCounter}`} disabled={!!targetCameraPos} />
+        <LinearZoom controlsRef={controlsRef} wheelSpeed={viewMode === 'discover' ? 3 : 3} pinchSpeed={viewMode === 'discover' ? 3.5 : 4} maxIn={viewMode === 'discover' ? 180 : 8000} maxOut={viewMode === 'discover' ? 30 : 5000} resetKey={`${viewMode}-${resetTrigger}-${zoomResetCounter}`} disabled={!!targetCameraPos} />
 
-        {/* Personal view - Spinning disc galaxy */}
-        <FadeGroup visible={viewMode === 'personal' && !examineMode} fadeOutSpeed={0.25}>
+        {/* Personal view - Spinning disc galaxy (hidden instantly when examining) */}
+        {viewMode === 'personal' && !examineMode && (
           <SongGalaxy
             songs={songs}
             onSongClick={handleSongClick}
             onSongHover={handleSongHover}
             selectedSongId={selectedSong?.id}
             highlightedEmotion={highlightedEmotion}
+            showEmotionColors={showEmotionColors}
             onExamine={handleExamine}
           />
-        </FadeGroup>
+        )}
 
         {/* Personal examine mode - grid of songs */}
         {examineMode && (
@@ -791,11 +796,12 @@ const MoodAtlasScene: React.FC<MoodAtlasSceneProps> = ({
           onHighlightEmotion={onHighlightEmotion ?? (() => {})}
           onExamine={handleExamine}
           isExamining={!!examineMode}
+          showEmotionColors={showEmotionColors ?? false}
+          onToggleEmotionColors={onToggleEmotionColors ?? (() => {})}
         />
       )}
 
       {/* Galaxy tuning controls - personal mode only */}
-      {viewMode === 'personal' && !examineMode && <GalaxyControls />}
 
       {/* Hover info */}
       <div className="absolute bottom-4 left-1/2 -translate-x-1/2 z-10">

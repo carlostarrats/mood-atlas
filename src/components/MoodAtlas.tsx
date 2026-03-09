@@ -32,6 +32,7 @@ const MoodAtlas: React.FC = () => {
   const [cityExamineMode, setCityExamineMode] = useState<CityExamineMode | null>(null);
   const [selectedCitySong, setSelectedCitySong] = useState<CityChartSong | null>(null);
   const [highlightedEmotion, setHighlightedEmotion] = useState<string | null>(null);
+  const [showEmotionColors, setShowEmotionColors] = useState(false);
 
   useEffect(() => {
     // Reclassify songs using current Thayer model thresholds
@@ -161,6 +162,8 @@ const MoodAtlas: React.FC = () => {
           onReady={() => setSceneReady(true)}
           highlightedEmotion={highlightedEmotion}
           onHighlightEmotion={setHighlightedEmotion}
+          showEmotionColors={showEmotionColors}
+          onToggleEmotionColors={() => setShowEmotionColors(v => !v)}
         />
 
         {/* Error display for Discover mode */}

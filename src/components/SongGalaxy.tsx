@@ -1,4 +1,4 @@
-import React, { useRef, useMemo, useCallback, useEffect, useState } from 'react';
+import React, { useRef, useMemo, useCallback, useEffect } from 'react';
 import { useFrame, useThree, ThreeEvent } from '@react-three/fiber';
 import * as THREE from 'three';
 import { Song, emotionColors, getNodeSize } from '@/data/mockSongs';
@@ -240,10 +240,11 @@ interface SongGalaxyProps {
   onSongHover?: (song: Song | null) => void;
   selectedSongId?: string;
   highlightedEmotion?: string | null;
+  showEmotionColors?: boolean;
   onExamine?: (emotion: string, color: string, songs: Song[]) => void;
 }
 
-const sharedSphereGeo = new THREE.SphereGeometry(1, 16, 16);
+const sharedSphereGeo = new THREE.SphereGeometry(20, 16, 16);
 
 const SongGalaxy: React.FC<SongGalaxyProps> = ({
   songs,
@@ -251,6 +252,7 @@ const SongGalaxy: React.FC<SongGalaxyProps> = ({
   onSongHover,
   selectedSongId,
   highlightedEmotion,
+  showEmotionColors,
 }) => {
   const meshRef = useRef<THREE.InstancedMesh>(null);
   const starsRef = useRef<THREE.Points>(null);
@@ -259,12 +261,11 @@ const SongGalaxy: React.FC<SongGalaxyProps> = ({
   const hoveredIdx = useRef(-1);
   const { raycaster, pointer, camera } = useThree();
 
-  // ── Controls state ──────────────────────────────────────────────
-  // Exposed via window for the control panel
+  // ── Locked-in config ────────────────────────────────────────────
   const configRef = useRef({
-    gScale: 0.5,
-    starOpacity: 0,
-    vfxOpacity: 0,
+    gScale: 2.0,
+    starOpacity: 1.0,
+    vfxOpacity: 1.0,
     gasOpacity: 0.18,
     gasSize: 900,
     starSize: 140,
@@ -272,11 +273,6 @@ const SongGalaxy: React.FC<SongGalaxyProps> = ({
     timeScale: 1e9,
     autoRotate: true,
   });
-
-  // Expose config to window for HTML controls
-  useEffect(() => {
-    (window as any).__galaxyConfig = configRef.current;
-  }, []);
 
   // ── Textures ────────────────────────────────────────────────────
   const starSmallTex = useMemo(() => makeStarTexture(32, 0.2), []);
@@ -325,7 +321,12 @@ const SongGalaxy: React.FC<SongGalaxyProps> = ({
       gasColors[i * 3] = r; gasColors[i * 3 + 1] = g; gasColors[i * 3 + 2] = b;
     }
 
-    return { bodies, bodiesVfx, bodiesGas, gravityMain, gravityVfx, gravityGas, starColors, vfxColors, gasColors };
+    // Keep copies of original colors for desaturation lerping
+    const starColorsOrig = new Float32Array(starColors);
+    const vfxColorsOrig = new Float32Array(vfxColors);
+    const gasColorsOrig = new Float32Array(gasColors);
+
+    return { bodies, bodiesVfx, bodiesGas, gravityMain, gravityVfx, gravityGas, starColors, vfxColors, gasColors, starColorsOrig, vfxColorsOrig, gasColorsOrig };
   }, []);
 
   // ── Star VFX geometry (per-particle size: small/sharp center, large/soft edges) ──
@@ -436,21 +437,41 @@ const SongGalaxy: React.FC<SongGalaxyProps> = ({
     sizeAttenuation: true,
   }), [starLargeTex]);
 
-  // ── Song orbs mapped to large star positions ────────────────────
+  // ── Song orbs in stacked emotion discs ─────────────────────────
   const sortedSongs = useMemo(() =>
     [...songs].sort((a, b) => a.primaryEmotion.localeCompare(b.primaryEmotion)),
   [songs]);
-
-  // Map songs to body indices (wrap around if more songs than bodies)
-  const songBodyMap = useMemo(() =>
-    sortedSongs.map((_, i) => NUM_BLACKHOLES + (i % (BODYCOUNT - NUM_BLACKHOLES))),
-  [sortedSongs]);
 
   const instanceScales = useMemo(() =>
     sortedSongs.map(s => getNodeSize(s.energy)),
   [sortedSongs]);
 
-  // Init instanced mesh
+  // Emotion disc layers — each emotion gets a Y offset, songs orbit within
+  const EMOTION_ORDER = ['Frantic', 'Energetic', 'Exuberant', 'Happy', 'Calm', 'Contentment', 'Anxious/Sad', 'Depression'];
+  const DISC_SPACING = 120; // Y distance between disc layers (compact)
+  const DISC_SPACING_EXPANDED = 600; // Y distance when exploded view
+  const DISC_RADIUS_MIN = 300;
+  const DISC_RADIUS_MAX = 1800;
+
+  // Pre-compute per-song orbital parameters (stable across frames)
+  const orbitalParams = useMemo(() => {
+    return sortedSongs.map((song) => {
+      const emotionIdx = EMOTION_ORDER.indexOf(song.primaryEmotion);
+      const layerY = (emotionIdx - (EMOTION_ORDER.length - 1) / 2) * DISC_SPACING;
+      const angle = Math.random() * Math.PI * 2;
+      const radius = DISC_RADIUS_MIN + Math.random() * (DISC_RADIUS_MAX - DISC_RADIUS_MIN);
+      const speed = (0.15 + Math.random() * 0.25) * (Math.random() < 0.5 ? 1 : -1); // radians per second, random direction
+      const yWobbleAmp = 20 + Math.random() * 40; // vertical wobble amplitude
+      const yWobbleFreq = 0.3 + Math.random() * 0.5;
+      const yWobblePhase = Math.random() * Math.PI * 2;
+      const radiusWobbleAmp = 30 + Math.random() * 60;
+      const radiusWobbleFreq = 0.2 + Math.random() * 0.3;
+      const radiusWobblePhase = Math.random() * Math.PI * 2;
+      return { layerY, angle, radius, speed, yWobbleAmp, yWobbleFreq, yWobblePhase, radiusWobbleAmp, radiusWobbleFreq, radiusWobblePhase };
+    });
+  }, [sortedSongs]);
+
+  // Init instanced mesh colors
   const initialized = useRef(false);
   useEffect(() => {
     if (!meshRef.current) return;
@@ -459,9 +480,11 @@ const SongGalaxy: React.FC<SongGalaxyProps> = ({
     const color = new THREE.Color();
 
     for (let i = 0; i < sortedSongs.length; i++) {
-      const body = sim.bodies[songBodyMap[i]];
+      const p = orbitalParams[i];
+      const x = Math.cos(p.angle) * p.radius;
+      const z = Math.sin(p.angle) * p.radius;
       const s = instanceScales[i];
-      dummy.makeTranslation(body.position.x, body.position.y, body.position.z);
+      dummy.makeTranslation(x, p.layerY, z);
       dummy.scale(new THREE.Vector3(s, s, s));
       meshRef.current.setMatrixAt(i, dummy);
       color.set(emotionColors[sortedSongs[i].primaryEmotion] || '#ffffff');
@@ -472,7 +495,10 @@ const SongGalaxy: React.FC<SongGalaxyProps> = ({
     meshRef.current.instanceMatrix.needsUpdate = true;
     meshRef.current.instanceColor = new THREE.InstancedBufferAttribute(colors, 3);
     initialized.current = true;
-  }, [sortedSongs, songBodyMap, instanceScales, sim]);
+  }, [sortedSongs, orbitalParams, instanceScales]);
+  const elapsedRef = useRef(0);
+  const expansionRef = useRef(0); // 0 = compact, 1 = exploded
+  const desatRef = useRef(0); // 0 = full color, 1 = neutral grey
 
   // ── Physics + render loop ───────────────────────────────────────
   const accFarDt = useRef(0);
@@ -482,6 +508,16 @@ const SongGalaxy: React.FC<SongGalaxyProps> = ({
     const cfg = configRef.current;
     const dt = Math.min(1 / 60, delta) * cfg.timeScale;
     const gConst = cfg.gScale * G;
+
+    // Smooth lerp between compact (0) and exploded (1) — computed early for particle desaturation
+    const targetExpansion = showEmotionColors ? 1 : 0;
+    expansionRef.current += (targetExpansion - expansionRef.current) * 0.04;
+    const exp = expansionRef.current;
+
+    // Desaturation factor: galaxy goes neutral when colors are on OR an emotion is highlighted
+    const targetDesat = (showEmotionColors || highlightedEmotion) ? 1 : 0;
+    desatRef.current += (targetDesat - desatRef.current) * 0.06;
+    const desat = desatRef.current;
 
     const farPerFrame = Math.max(1, Math.ceil(BODYCOUNT / (120 * 2)));
 
@@ -500,12 +536,7 @@ const SongGalaxy: React.FC<SongGalaxyProps> = ({
       updateCounter.current = (updateCounter.current + 1) % 100;
     }
 
-    // Ramp gravity + opacity (from reference)
-    if (updateCounter.current === 0 && cfg.gScale < 2.0) {
-      cfg.gScale += 0.05;
-      cfg.starOpacity = Math.min(1, cfg.starOpacity + 0.034);
-      cfg.vfxOpacity = Math.min(1, cfg.vfxOpacity + 0.034);
-    }
+    // (gravity and opacity ramp removed — values locked in)
 
     // Flatten to disk periodically
     if (updateCounter.current === 0) {
@@ -537,6 +568,17 @@ const SongGalaxy: React.FC<SongGalaxyProps> = ({
       }
       pos.needsUpdate = true;
       (glowRef.current.material as THREE.PointsMaterial).opacity = cfg.starOpacity;
+
+      // Desaturate glow when emotion colors are showing
+      const glowCol = glowRef.current.geometry.attributes.color as THREE.BufferAttribute;
+      if (glowCol) {
+        for (let i = 0; i < BODYCOUNT; i++) {
+          const or = sim.starColorsOrig[i * 3], og = sim.starColorsOrig[i * 3 + 1], ob = sim.starColorsOrig[i * 3 + 2];
+          const lum = or * 0.299 + og * 0.587 + ob * 0.114;
+          glowCol.setXYZ(i, or + (lum - or) * desat, og + (lum - og) * desat, ob + (lum - ob) * desat);
+        }
+        glowCol.needsUpdate = true;
+      }
     }
 
     // Update gas positions
@@ -548,26 +590,81 @@ const SongGalaxy: React.FC<SongGalaxyProps> = ({
       pos.needsUpdate = true;
       (gasRef.current.material as THREE.PointsMaterial).opacity = cfg.gasOpacity;
       (gasRef.current.material as THREE.PointsMaterial).size = cfg.gasSize;
+
+      // Desaturate gas clouds when emotion colors are showing
+      const gasCol = gasRef.current.geometry.attributes.color as THREE.BufferAttribute;
+      if (gasCol) {
+        for (let i = 0; i < BODYCOUNT_GAS; i++) {
+          const or = sim.gasColorsOrig[i * 3], og = sim.gasColorsOrig[i * 3 + 1], ob = sim.gasColorsOrig[i * 3 + 2];
+          const lum = or * 0.299 + og * 0.587 + ob * 0.114;
+          gasCol.setXYZ(i, or + (lum - or) * desat, og + (lum - og) * desat, ob + (lum - ob) * desat);
+        }
+        gasCol.needsUpdate = true;
+      }
     }
 
-    // Update song orb positions
+    // Desaturate VFX stars when emotion colors are showing
+    if (starsRef.current) {
+      const vfxCol = starsRef.current.geometry.attributes.color as THREE.BufferAttribute;
+      if (vfxCol) {
+        for (let i = 0; i < BODYCOUNT_VFX; i++) {
+          const or = sim.vfxColorsOrig[i * 3], og = sim.vfxColorsOrig[i * 3 + 1], ob = sim.vfxColorsOrig[i * 3 + 2];
+          const lum = or * 0.299 + og * 0.587 + ob * 0.114;
+          vfxCol.setXYZ(i, or + (lum - or) * desat, og + (lum - og) * desat, ob + (lum - ob) * desat);
+        }
+        vfxCol.needsUpdate = true;
+      }
+    }
+
+    // Update song orb positions — stacked emotion discs with orbital motion
+    elapsedRef.current += delta;
+    const t = elapsedRef.current;
+
+    // Interpolated disc spacing
+    const currentSpacing = DISC_SPACING + (DISC_SPACING_EXPANDED - DISC_SPACING) * exp;
+    // Orb scale multiplier: small when blended, large when showing colors
+    const orbScaleMult = 1 + exp * 3; // 1x → 4x
+
     if (meshRef.current && initialized.current && meshRef.current.instanceColor) {
       const dummy = new THREE.Matrix4();
       const color = new THREE.Color();
       let needsColorUpdate = false;
 
       for (let i = 0; i < sortedSongs.length; i++) {
-        const body = sim.bodies[songBodyMap[i]];
         const song = sortedSongs[i];
+        const p = orbitalParams[i];
         const isSelected = song.id === selectedSongId;
         const isDimmed = highlightedEmotion ? song.primaryEmotion !== highlightedEmotion : false;
         const isHovered = i === hoveredIdx.current;
 
+        // Recalculate layerY with current spacing
+        const emotionIdx = EMOTION_ORDER.indexOf(song.primaryEmotion);
+        const layerY = (emotionIdx - (EMOTION_ORDER.length - 1) / 2) * currentSpacing;
+
+        // Orbital position
+        const currentAngle = p.angle + p.speed * t;
+        const currentRadius = p.radius + Math.sin(t * p.radiusWobbleFreq + p.radiusWobblePhase) * p.radiusWobbleAmp;
+        const x = Math.cos(currentAngle) * currentRadius;
+        const z = Math.sin(currentAngle) * currentRadius;
+        const y = layerY + Math.sin(t * p.yWobbleFreq + p.yWobblePhase) * p.yWobbleAmp;
+
         if (isSelected) color.set('#ffffff');
-        else {
+        else if (exp > 0.1) {
+          // Showing emotion colors (lerp in as expansion grows)
           color.set(emotionColors[song.primaryEmotion] || '#ffffff');
           if (isDimmed) color.multiplyScalar(0.15);
           else if (isHovered) color.lerp(new THREE.Color('#ffffff'), 0.3);
+        } else if (highlightedEmotion) {
+          // Emotion highlighted — show its color, dim others
+          if (isDimmed) {
+            color.set('#1a1a2a');
+          } else {
+            color.set(emotionColors[song.primaryEmotion] || '#ffffff');
+            if (isHovered) color.lerp(new THREE.Color('#ffffff'), 0.3);
+          }
+        } else {
+          // Blend in with galaxy — subtle warm white
+          color.set(isDimmed ? '#1a1a2a' : isHovered ? '#ffffff' : '#c8b8d0');
         }
 
         const ic = meshRef.current.instanceColor!;
@@ -580,12 +677,12 @@ const SongGalaxy: React.FC<SongGalaxyProps> = ({
           needsColorUpdate = true;
         }
 
-        let s = instanceScales[i];
+        let s = instanceScales[i] * orbScaleMult;
         if (isSelected) s *= 1.8;
         else if (isHovered) s *= 1.3;
         else if (isDimmed) s *= 0.6;
 
-        dummy.makeTranslation(body.position.x, body.position.y, body.position.z);
+        dummy.makeTranslation(x, y, z);
         dummy.scale(new THREE.Vector3(s, s, s));
         meshRef.current.setMatrixAt(i, dummy);
       }
@@ -628,71 +725,15 @@ const SongGalaxy: React.FC<SongGalaxyProps> = ({
         onPointerMove={handlePointerMove}
         onClick={handleClick}
       >
-        <meshBasicMaterial transparent opacity={0.9} toneMapped={false} />
+        <meshBasicMaterial
+          transparent
+          opacity={showEmotionColors ? 1.0 : 0.7}
+          toneMapped={false}
+        />
       </instancedMesh>
     </group>
   );
 };
 
-// ── Control Panel (HTML overlay) ────────────────────────────────────
-
-export const GalaxyControls: React.FC = () => {
-  const [, setTick] = useState(0);
-  const refresh = () => setTick(t => t + 1);
-
-  const cfg = (window as any).__galaxyConfig;
-  if (!cfg) return null;
-
-  return (
-    <div className="absolute bottom-4 right-4 z-20 backdrop-blur-md bg-black/50 border border-white/20 rounded-lg p-3 font-mono text-xs text-white/80 w-56">
-      <div className="text-white/50 text-[10px] uppercase tracking-wider mb-2">Galaxy Controls</div>
-
-      <label className="flex justify-between items-center mb-1">
-        <span>Gravity</span>
-        <input type="range" min="0.1" max="10" step="0.1"
-          defaultValue={cfg.gScale}
-          onChange={e => { cfg.gScale = +e.target.value; refresh(); }}
-          className="w-24 h-1 accent-white/60"
-        />
-      </label>
-
-      <label className="flex justify-between items-center mb-1">
-        <span>Gas Opacity</span>
-        <input type="range" min="0" max="0.5" step="0.01"
-          defaultValue={cfg.gasOpacity}
-          onChange={e => { cfg.gasOpacity = +e.target.value; refresh(); }}
-          className="w-24 h-1 accent-white/60"
-        />
-      </label>
-
-      <label className="flex justify-between items-center mb-1">
-        <span>Gas Size</span>
-        <input type="range" min="100" max="2000" step="50"
-          defaultValue={cfg.gasSize}
-          onChange={e => { cfg.gasSize = +e.target.value; refresh(); }}
-          className="w-24 h-1 accent-white/60"
-        />
-      </label>
-
-      <label className="flex justify-between items-center mb-1">
-        <span>Stars</span>
-        <input type="range" min="0" max="1" step="0.05"
-          defaultValue={cfg.vfxOpacity}
-          onChange={e => { cfg.vfxOpacity = +e.target.value; refresh(); }}
-          className="w-24 h-1 accent-white/60"
-        />
-      </label>
-
-      <label className="flex justify-between items-center mb-1">
-        <span>Time Scale</span>
-        <input type="range" min="1e8" max="5e9" step="1e8"
-          defaultValue={cfg.timeScale}
-          onChange={e => { cfg.timeScale = +e.target.value; refresh(); }}
-          className="w-24 h-1 accent-white/60"
-        />
-      </label>
-    </div>
-  );
-};
 
 export default SongGalaxy;

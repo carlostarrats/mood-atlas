@@ -7,6 +7,8 @@ interface EmotionSidebarProps {
   onHighlightEmotion: (emotion: string | null) => void;
   onExamine: (emotion: string, color: string, songs: Song[]) => void;
   isExamining: boolean;
+  showEmotionColors: boolean;
+  onToggleEmotionColors: () => void;
 }
 
 const EmotionSidebar: React.FC<EmotionSidebarProps> = ({
@@ -15,6 +17,8 @@ const EmotionSidebar: React.FC<EmotionSidebarProps> = ({
   onHighlightEmotion,
   onExamine,
   isExamining,
+  showEmotionColors,
+  onToggleEmotionColors,
 }) => {
   if (isExamining) return null;
 
@@ -31,7 +35,19 @@ const EmotionSidebar: React.FC<EmotionSidebarProps> = ({
   return (
     <div className="absolute top-28 md:top-20 left-4 z-10">
       <div className="backdrop-blur-md bg-black/30 border border-white/10 rounded-lg p-3 font-mono text-xs w-56">
-        <div className="text-white/60 text-[10px] uppercase tracking-wider mb-2">Emotions</div>
+        <div className="flex items-center justify-between mb-2">
+          <div className="text-white/60 text-[10px] uppercase tracking-wider">Emotions</div>
+          <button
+            onClick={onToggleEmotionColors}
+            className={`text-[10px] px-2 py-0.5 rounded-full border transition-all ${
+              showEmotionColors
+                ? 'bg-white/20 border-white/40 text-white'
+                : 'bg-transparent border-white/15 text-white/40 hover:border-white/30 hover:text-white/60'
+            }`}
+          >
+            {showEmotionColors ? 'Colors On' : 'Colors Off'}
+          </button>
+        </div>
         {sorted.map(([emotion, emotionSongs]) => {
           const color = emotionColors[emotion] || '#ffffff';
           const isActive = highlightedEmotion === emotion;
@@ -54,12 +70,25 @@ const EmotionSidebar: React.FC<EmotionSidebarProps> = ({
                   {emotion}
                 </span>
               </div>
-              <span className="text-white/40">{emotionSongs.length}</span>
+              <div className="flex items-center gap-1.5">
+                <span className="text-white/40">{emotionSongs.length}</span>
+                <button
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onExamine(emotion, color, emotionSongs);
+                  }}
+                  className="text-white/25 hover:text-white/70 transition-colors"
+                  title={`Examine ${emotion}`}
+                >
+                  →
+                </button>
+              </div>
             </div>
           );
         })}
-        <div className="text-white/30 text-[10px] mt-2 pt-2 border-t border-white/10">
-          Click to highlight · Double-click to examine
+        <div className="text-white/50 text-[10px] mt-2 pt-2 border-t border-white/10">
+          <div>Click to highlight</div>
+          <div>Double-click to enter</div>
         </div>
       </div>
     </div>
