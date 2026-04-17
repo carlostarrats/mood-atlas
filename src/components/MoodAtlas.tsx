@@ -75,21 +75,35 @@ const MoodAtlas: React.FC = () => {
     }
   }, [cityCharts.length]);
 
+  // Black-overlay fade during view swap so the scene content change isn't a
+  // hard cut. 220ms fade in → swap underneath → 220ms fade out.
+  const [isViewTransitioning, setIsViewTransitioning] = useState(false);
+
   const handleViewModeChange = useCallback((mode: ViewMode) => {
-    setViewMode(mode);
-    setResetTrigger(prev => prev + 1);
+    // Kick off fade-to-black
+    setIsViewTransitioning(true);
 
-    // Close any examine mode when switching views
-    setExamineMode(null);
-    setCityExamineMode(null);
-    setSelectedSong(null);
-    setSelectedCitySong(null);
+    window.setTimeout(() => {
+      setViewMode(mode);
+      setResetTrigger(prev => prev + 1);
 
-    setGargantua(false);
+      // Close any examine mode when switching views
+      setExamineMode(null);
+      setCityExamineMode(null);
+      setSelectedSong(null);
+      setSelectedCitySong(null);
 
-    if (mode === 'discover') {
-      loadCityCharts();
-    }
+      // Only force gargantua off when leaving personal; the Header handles
+      // setting it explicitly when switching between "My Music" and "Spatial".
+      if (mode !== 'personal') setGargantua(false);
+
+      if (mode === 'discover') {
+        loadCityCharts();
+      }
+
+      // Give the new scene a breath to mount before fading back in
+      window.setTimeout(() => setIsViewTransitioning(false), 120);
+    }, 220);
   }, [loadCityCharts]);
 
   const handleHomeClick = () => {
@@ -149,6 +163,17 @@ const MoodAtlas: React.FC = () => {
             <div className="loading-spinner" />
           </div>
         )}
+
+        {/* View-swap fade overlay: covers the canvas while viewMode/content is
+            reassigned so the swap reads as a smooth dip-to-black, not a cut. */}
+        <div
+          aria-hidden="true"
+          className="absolute inset-0 bg-black pointer-events-none z-30"
+          style={{
+            opacity: isViewTransitioning ? 1 : 0,
+            transition: 'opacity 220ms ease-in-out',
+          }}
+        />
 
         <MoodAtlasScene
           songs={songs}

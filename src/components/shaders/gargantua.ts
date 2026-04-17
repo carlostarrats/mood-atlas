@@ -1,5 +1,5 @@
-// Gargantua shader: lensed starfield + tilted accretion disk (with over-and-under
-// effect) + photon ring + Doppler/gravitational redshift.
+// Gargantua shader: lensed starfield + volumetric tilted accretion disk +
+// bright photon ring + Doppler / gravitational redshift + tonemap.
 
 export const gargantuaVertexShader = /* glsl */ `
   varying vec2 vUv;
@@ -26,21 +26,25 @@ export const gargantuaFragmentShader = /* glsl */ `
 
   const vec3 BH_CENTER = vec3(0.0);
   const float R_S = 80.0;
-  const float CRIT_B = 2.598 * R_S;           // photon capture radius
+  const float CRIT_B = 2.598 * R_S;
 
-  // Accretion disk: thin annular plane tilted ~15° off horizontal.
-  // Outer radius stays well inside the innermost emotion ring (~625 world units).
-  const float DISK_INNER = 3.0 * R_S;         // ISCO for Schwarzschild
+  const float DISK_INNER = 3.0 * R_S;
   const float DISK_OUTER = 520.0;
-  const float DISK_TILT = 0.2618;              // 15°
+  const float DISK_TILT = 0.2618;           // 15°
+  const float DISK_THICK = 32.0;            // half-thickness in world units
 
   varying vec2 vUv;
 
-  // --- Hash / value noise helpers -------------------------------------------
+  // --- Hash / value noise ----------------------------------------------------
   float hash21(vec2 p) {
     p = fract(p * vec2(234.34, 435.345));
     p += dot(p, p + 34.23);
     return fract(p.x * p.y);
+  }
+  float hash31(vec3 p) {
+    p = fract(p * vec3(443.897, 441.423, 437.195));
+    p += dot(p, p.yzx + 19.19);
+    return fract((p.x + p.y) * p.z);
   }
   float valueNoise(vec2 p) {
     vec2 i = floor(p); vec2 f = fract(p);
@@ -55,7 +59,7 @@ export const gargantuaFragmentShader = /* glsl */ `
     float v = 0.0; float amp = 0.5;
     for (int i = 0; i < 5; i++) {
       v += amp * valueNoise(p);
-      p *= 2.02; amp *= 0.5;
+      p *= 2.03; amp *= 0.5;
     }
     return v;
   }
@@ -67,70 +71,90 @@ export const gargantuaFragmentShader = /* glsl */ `
     return normalize((uInverseView * eye).xyz);
   }
 
-  // Disk normal: start from world-up, tilt around X axis by DISK_TILT.
   vec3 diskNormal() {
     float c = cos(DISK_TILT), s = sin(DISK_TILT);
     return normalize(vec3(0.0, c, s));
   }
 
-  // Ray-plane intersection at disk plane (plane passes through origin).
-  // Returns the t-value along the ray, or -1 if no hit ahead.
-  float intersectDisk(vec3 origin, vec3 dir, vec3 normal) {
-    float denom = dot(normal, dir);
-    if (abs(denom) < 1e-4) return -1.0;
-    float t = dot(-origin, normal) / denom;
-    return t > 0.0 ? t : -1.0;
-  }
+  // Volumetric disk sampling: march through a thin slab around the disk plane
+  // and accumulate emission with Beer-Lambert absorption.
+  vec4 sampleDiskVolumetric(vec3 rayOrigin, vec3 rayDir, vec3 normal) {
+    float denom = dot(normal, rayDir);
+    if (abs(denom) < 1e-4) return vec4(0.0);
 
-  // Color the disk at a world-space hit point.
-  // alpha=0 outside the annular region; otherwise RGB * alpha.
-  vec4 sampleDisk(vec3 hit, vec3 normal) {
-    // Build 2D plane coords (u, v) for the disk.
+    float t0 = dot(-rayOrigin, normal) / denom;
+    if (t0 < 0.0) return vec4(0.0);
+
+    float span = DISK_THICK / max(abs(denom), 0.02);
+    float tStart = max(t0 - span, 0.0);
+    float tEnd   = t0 + span;
+
     vec3 u = normalize(cross(normal, vec3(0.0, 0.0, 1.0)));
     vec3 v = normalize(cross(normal, u));
-    vec2 p = vec2(dot(hit, u), dot(hit, v));
-    float r = length(p);
-    // Disk emerges radially as uDiskEmergence rises: inner edge stays fixed,
-    // outer edge grows from DISK_INNER+5 → DISK_OUTER.
-    float emergeOuter = mix(DISK_INNER + 5.0, DISK_OUTER, uDiskEmergence);
-    if (r < DISK_INNER || r > emergeOuter) return vec4(0.0);
 
-    float theta = atan(p.y, p.x);
-    float flow = uTime * 0.35;
-    // Two layers of flow noise for wispy texture.
-    float noise = fbm(vec2(r * 0.03, theta * 3.2 - flow));
-    noise *= 0.8 + 0.2 * fbm(vec2(r * 0.008 + flow * 0.4, theta * 7.0));
+    int steps = uReduced ? 6 : 14;
+    float stepT = (tEnd - tStart) / float(steps);
+    float jitter = hash21(gl_FragCoord.xy * 0.9) * 0.5;
 
-    // Radial temperature: hot white inside → warm amber outside.
-    float radialT = smoothstep(DISK_OUTER, DISK_INNER, r);
-    vec3 hot = vec3(1.0, 0.96, 0.85);
-    vec3 warm = vec3(1.0, 0.52, 0.22);
-    vec3 base = mix(warm, hot, radialT);
+    vec3 accum = vec3(0.0);
+    float alpha = 0.0;
+    float flow = uTime * 0.25;
 
-    // Doppler shift approximation: approaching side brightens + tints blue,
-    // receding side dims + tints red.
-    vec3 orbital = normalize(cross(normal, hit));
-    vec3 viewDir = normalize(uCameraPos - hit);
-    float approaching = dot(orbital, viewDir);
-    float doppler = 1.0 + 0.45 * approaching;
-    vec3 dopplerTint = mix(
-      vec3(1.0, 0.72, 0.55),
-      vec3(0.78, 0.95, 1.25),
-      0.5 + 0.5 * approaching
-    );
+    for (int i = 0; i < 20; i++) {
+      if (i >= steps) break;
+      float t = tStart + (float(i) + jitter) * stepT;
+      vec3 P = rayOrigin + rayDir * t;
 
-    float brightness = (0.40 + 0.60 * noise) * doppler;
-    brightness *= mix(0.6, 2.6, radialT);      // inner edge glows hotter
+      vec2 p2 = vec2(dot(P, u), dot(P, v));
+      float r = length(p2);
+      if (r < DISK_INNER || r > DISK_OUTER) continue;
 
-    // Soft inner/outer mask fades.
-    float alpha =
-      smoothstep(DISK_OUTER, DISK_OUTER - 30.0, r) *
-      smoothstep(DISK_INNER - 20.0, DISK_INNER, r);
+      float h = dot(P, normal);
+      float vertical = exp(-h * h / (DISK_THICK * DISK_THICK * 0.35));
 
-    return vec4(base * dopplerTint * brightness, alpha);
+      float innerFade = smoothstep(DISK_INNER, DISK_INNER + 40.0, r);
+      float outerFade = smoothstep(DISK_OUTER, DISK_OUTER - 140.0, r);
+      float radialMask = innerFade * outerFade;
+
+      float theta = atan(p2.y, p2.x);
+      float nA = fbm(vec2(r * 0.018, theta * 2.5 - flow * 3.5));
+      float nB = fbm(vec2(r * 0.045 + flow, theta * 8.0 - flow * 2.0));
+      float warp = hash31(vec3(r * 0.012, theta * 1.7, flow * 0.5));
+      float n = nA * 0.7 + nB * 0.3 + warp * 0.08;
+      n = pow(clamp(n, 0.0, 1.0), 1.4);
+
+      float radialT = smoothstep(DISK_OUTER, DISK_INNER, r);
+      float t2 = radialT * radialT;
+      vec3 coolOuter = vec3(0.55, 0.22, 0.06);
+      vec3 warmMid   = vec3(1.00, 0.52, 0.18);
+      vec3 hotInner  = vec3(1.00, 0.96, 0.88);
+      vec3 base = mix(coolOuter, warmMid, smoothstep(0.0, 0.55, radialT));
+      base = mix(base, hotInner, smoothstep(0.55, 1.0, radialT));
+
+      vec3 orbital = normalize(cross(normal, P));
+      vec3 viewDir = normalize(uCameraPos - P);
+      float approaching = dot(orbital, viewDir);
+      float doppler = 1.0 + 0.55 * approaching;
+      vec3 tint = mix(
+        vec3(1.0, 0.62, 0.40),
+        vec3(0.72, 0.92, 1.30),
+        0.5 + 0.5 * approaching
+      );
+
+      float density = vertical * radialMask * mix(0.25, 1.0, n);
+      float emitStrength = mix(0.55, 4.5, t2) * doppler;
+      vec3 emission = base * tint * emitStrength;
+
+      float dAlpha = density * stepT * 0.012;
+      accum += emission * density * stepT * 0.014 * (1.0 - alpha);
+      alpha += dAlpha * (1.0 - alpha);
+
+      if (alpha > 0.985) break;
+    }
+
+    return vec4(accum, alpha);
   }
 
-  // Lensed starfield sampling.
   vec3 lensStarfield(vec3 rayDir, vec3 toBH) {
     float along = dot(toBH, rayDir);
     if (along < 0.0) return textureCube(uStarfield, rayDir).rgb;
@@ -146,13 +170,12 @@ export const gargantuaFragmentShader = /* glsl */ `
     return textureCube(uStarfield, lensed).rgb;
   }
 
-  // Photon ring: gaussian bump at b ≈ CRIT_B.
   float photonRing(vec3 rayDir, vec3 toBH) {
     float along = dot(toBH, rayDir);
     if (along < 0.0) return 0.0;
     vec3 perp = toBH - rayDir * along;
     float b = length(perp);
-    float delta = (b - CRIT_B) / (R_S * 0.07);
+    float delta = (b - CRIT_B) / (R_S * 0.055);
     return exp(-delta * delta) * uPhotonIntensity;
   }
 
@@ -160,69 +183,63 @@ export const gargantuaFragmentShader = /* glsl */ `
     vec3 ray = cameraRay(vUv);
     vec3 toBH = BH_CENTER - uCameraPos;
 
-    // Layer 1: lensed starfield.
     vec3 stars = lensStarfield(ray, toBH);
 
-    // Layer 2: accretion disk.
-    vec3 disk = vec3(0.0);
-    float diskAlpha = 0.0;
+    // Volumetric accretion disk — primary pass.
     vec3 n = diskNormal();
+    vec4 disk = sampleDiskVolumetric(uCameraPos, ray, n);
 
-    // Direct ray-plane intersection (front face).
-    float t1 = intersectDisk(uCameraPos, ray, n);
-    if (t1 > 0.0) {
-      vec3 hit = uCameraPos + ray * t1;
-      vec4 s = sampleDisk(hit, n);
-      disk += s.rgb * s.a;
-      diskAlpha = max(diskAlpha, s.a);
-    }
-
-    // Second intersection along a bent ray: approximate the geodesic by nudging
-    // toward BH to emulate the far-side disk crossing (the "ring over + under").
+    // Secondary "bent ray" pass produces the far-side disk arc (over-and-under
+    // effect). Clamp tightly to the range of impact parameters where the cheap
+    // bent-ray geometry is stable — outside that window the arcs terminate
+    // abruptly. Smooth-fade the contribution at both ends of that window to
+    // avoid the hard cutoff artifacts at left/right tangent angles.
     if (!uReduced) {
       float along = dot(toBH, ray);
       vec3 perp = toBH - ray * along;
       float b = length(perp);
-      if (along > 0.0 && b > CRIT_B && b < DISK_OUTER * 1.8) {
+      if (along > 0.0 && b > CRIT_B * 1.05 && b < DISK_OUTER * 1.3) {
         vec3 perpDir = normalize(perp);
-        float bendAmount = (2.2 * R_S / b) * uLensingStrength;
-        vec3 bent = normalize(ray + perpDir * bendAmount * 1.4);
-        float t2 = intersectDisk(uCameraPos, bent, n);
-        if (t2 > 0.0 && (t1 < 0.0 || t2 > t1 + 20.0)) {
-          vec3 hit2 = uCameraPos + bent * t2;
-          vec4 s2 = sampleDisk(hit2, n);
-          disk += s2.rgb * s2.a * 0.85;
-          diskAlpha = max(diskAlpha, s2.a * 0.85);
-        }
+        float bendAmount = (1.8 * R_S / b) * uLensingStrength;
+        vec3 bent = normalize(ray + perpDir * bendAmount);
+        vec4 d2 = sampleDiskVolumetric(uCameraPos, bent, n);
+
+        // Feather both ends of the safe window so the arc fades instead of
+        // clipping. Also fade by the vertical angle so we don't double-up on
+        // the primary pass at the disk's horizontal edge.
+        float edgeSoft =
+          smoothstep(CRIT_B * 1.05, CRIT_B * 1.5, b) *
+          smoothstep(DISK_OUTER * 1.3, DISK_OUTER * 0.95, b);
+        // Perpendicularity to disk plane: fade where ray is too coplanar.
+        float perpFade = smoothstep(0.08, 0.25, abs(dot(ray, n)));
+        float k = 0.85 * edgeSoft * perpFade;
+
+        float inv = 1.0 - disk.a;
+        disk.rgb += d2.rgb * inv * k;
+        disk.a   += d2.a   * inv * k;
       }
     }
 
-    disk *= uDiskEmergence;
+    disk.rgb *= uDiskEmergence;
+    disk.a   *= uDiskEmergence;
 
-    // Layer 3: photon ring.
-    float ring = uReduced ? 0.0 : photonRing(ray, toBH);
-    vec3 ringColor = vec3(1.0, 0.97, 0.9) * ring * 3.0;
+    float ring = photonRing(ray, toBH);
+    vec3 ringColor = vec3(1.0, 0.97, 0.90) * ring * 3.4;
 
-    // Composite.
-    vec3 color = stars * (1.0 - clamp(diskAlpha * uDiskEmergence, 0.0, 1.0));
-    color += disk;
+    vec3 color = stars * (1.0 - clamp(disk.a, 0.0, 1.0));
+    color += disk.rgb;
     color += ringColor;
 
-    // Cheap single-pass bloom / tonemap adapted from the reference Shadertoy.
-    // Gated by uTransitionT so galaxy mode stays visually unchanged.
     float tonemapMix = uTransitionT;
     if (tonemapMix > 0.001) {
       vec3 toned = color * 1.8;
       toned = pow(toned, vec3(1.5));
       toned = toned / (1.0 + toned);
       toned = pow(toned, vec3(1.0 / 1.5));
-
-      // Gentle S-curve.
       toned = mix(toned, toned * toned * (3.0 - 2.0 * toned), vec3(1.0));
-      toned = pow(toned, vec3(1.3, 1.20, 1.0));
-      toned = clamp(toned * 1.01, 0.0, 1.0);
+      toned = pow(toned, vec3(1.3, 1.2, 1.0));
+      toned = clamp(toned * 1.02, 0.0, 1.0);
       toned = pow(toned, vec3(0.7 / 2.2));
-
       color = mix(color, toned, tonemapMix);
     }
 
