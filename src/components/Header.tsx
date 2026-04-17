@@ -12,6 +12,8 @@ interface HeaderProps {
   viewMode?: ViewMode;
   onViewModeChange?: (mode: ViewMode) => void;
   isLoadingCities?: boolean;
+  gargantuaActive?: boolean;
+  onGargantuaToggle?: () => void;
 }
 
 const Header: React.FC<HeaderProps> = ({
@@ -23,6 +25,8 @@ const Header: React.FC<HeaderProps> = ({
   viewMode = 'personal',
   onViewModeChange,
   isLoadingCities = false,
+  gargantuaActive = false,
+  onGargantuaToggle,
 }) => {
   const isExamining = !!examineMode;
 
@@ -70,6 +74,27 @@ const Header: React.FC<HeaderProps> = ({
                   <span className="text-xs font-mono">
                     {isLoadingCities ? 'Loading...' : 'Global'}
                   </span>
+                </div>
+              </div>
+            )}
+
+            {viewMode === 'personal' && !examineMode && onGargantuaToggle && (
+              <div
+                onClick={onGargantuaToggle}
+                className={`backdrop-blur-md rounded-lg p-3 cursor-pointer transition-colors border ${
+                  gargantuaActive
+                    ? 'bg-white/20 border-white/40 text-white'
+                    : 'bg-transparent border-white/20 text-gray-400 hover:text-white hover:border-white/40'
+                }`}
+                aria-label={gargantuaActive ? 'Switch to galaxy view' : 'Switch to Gargantua view'}
+              >
+                <div className="flex items-center gap-2 text-xs font-mono">
+                  {/* Circle-with-ring Gargantua silhouette */}
+                  <svg width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
+                    <circle cx="8" cy="8" r="7" stroke="currentColor" strokeWidth="1" opacity="0.5" />
+                    <circle cx="8" cy="8" r="3.5" fill="currentColor" />
+                  </svg>
+                  <span>{gargantuaActive ? 'Galaxy' : 'Gargantua'}</span>
                 </div>
               </div>
             )}

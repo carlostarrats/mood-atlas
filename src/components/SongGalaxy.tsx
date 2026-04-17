@@ -2,6 +2,15 @@ import React, { useRef, useMemo, useCallback, useEffect } from 'react';
 import { useFrame, useThree, ThreeEvent } from '@react-three/fiber';
 import * as THREE from 'three';
 import { Song, emotionColors, getNodeSize } from '@/data/mockSongs';
+import { assignSongsToRings, computeRingOrbitPosition } from '@/utils/emotionRings';
+
+// Scratch vectors for ring-blend math (hoisted to avoid per-frame allocation).
+const _galaxyPos = new THREE.Vector3();
+const _ringPos = new THREE.Vector3();
+const _finalPos = new THREE.Vector3();
+const _bezierMid = new THREE.Vector3();
+const _bezierA = new THREE.Vector3();
+const _bezierB = new THREE.Vector3();
 
 // ══════════════════════════════════════════════════════════════════════
 // Faithful port of andrewdcampbell/galaxy-sim
@@ -242,6 +251,10 @@ interface SongGalaxyProps {
   highlightedEmotion?: string | null;
   showEmotionColors?: boolean;
   onExamine?: (emotion: string, color: string, songs: Song[]) => void;
+  onTimeUpdate?: (wallTime: number, physicsActive: boolean) => void;
+  gargantua?: boolean;
+  /** Ref to a 0→1 scalar. Read per-frame inside useFrame. */
+  transitionTRef?: React.MutableRefObject<number>;
 }
 
 const sharedSphereGeo = new THREE.SphereGeometry(20, 16, 16);
@@ -253,7 +266,11 @@ const SongGalaxy: React.FC<SongGalaxyProps> = ({
   selectedSongId,
   highlightedEmotion,
   showEmotionColors,
+  onTimeUpdate,
+  gargantua: _gargantua = false,
+  transitionTRef,
 }) => {
+  void _gargantua; // reserved for future use; transition is driven by transitionTRef
   const meshRef = useRef<THREE.InstancedMesh>(null);
   const starsRef = useRef<THREE.Points>(null);
   const gasRef = useRef<THREE.Points>(null);
@@ -263,15 +280,19 @@ const SongGalaxy: React.FC<SongGalaxyProps> = ({
 
   // ── Locked-in config ────────────────────────────────────────────
   const configRef = useRef({
-    gScale: 2.0,
+    gScale: 1.0,
     starOpacity: 1.0,
     vfxOpacity: 1.0,
     gasOpacity: 0.18,
     gasSize: 900,
     starSize: 140,
     vfxSize: 80,
-    timeScale: 1e9,
+    timeScale: 5e8,
     autoRotate: true,
+    // Physics freeze window: simulation runs between these wall-clock seconds.
+    // Set physicsEnd to freeze the galaxy shape after N seconds of evolution.
+    physicsStart: 0,   // seconds — when physics begins (0 = immediately)
+    physicsEnd: Infinity, // seconds — Infinity = never freeze
   });
 
   // ── Textures ────────────────────────────────────────────────────
@@ -295,9 +316,10 @@ const SongGalaxy: React.FC<SongGalaxyProps> = ({
     gravityVfx.updateForces(bodiesVfx.length, G * 0.5);
     gravityGas.updateForces(bodiesGas.length, G * 0.5);
 
-    // Color arrays — distance-based gradient: white core → blue/purple edges
+    // Color arrays — computed from initial positions BEFORE pre-sim
+    // (so colors match original behavior: white core → blue/purple edges based on spawn position)
     const side = 4300;
-    const maxDist = side * 0.6; // effective galaxy radius for color gradient
+    const maxDist = side * 0.6;
 
     const starColors = new Float32Array(BODYCOUNT * 3);
     for (let i = 0; i < BODYCOUNT; i++) {
@@ -319,6 +341,33 @@ const SongGalaxy: React.FC<SongGalaxyProps> = ({
     for (let i = 0; i < BODYCOUNT_GAS; i++) {
       const [r, g, b] = colorGasCloud();
       gasColors[i * 3] = r; gasColors[i * 3 + 1] = g; gasColors[i * 3 + 2] = b;
+    }
+
+
+    // Pre-simulate 16 seconds so the galaxy starts already evolved
+    const PRE_SIM_SECONDS = 45;
+    const PRE_SIM_FPS = 60;
+    const preDt = (1 / PRE_SIM_FPS) * 1e9;
+    const preG = 1.0 * G; // match gScale
+    const preFarPerFrame = Math.max(1, Math.ceil(BODYCOUNT / (120 * 2)));
+    for (let frame = 0; frame < PRE_SIM_SECONDS * PRE_SIM_FPS; frame++) {
+      verletPositionStep(bodies, preDt);
+      verletPositionStep(bodiesVfx, preDt);
+      verletPositionStep(bodiesGas, preDt);
+
+      gravityMain.updateForces(preFarPerFrame, preG);
+      gravityVfx.updateForces(preFarPerFrame * 20, preG);
+      gravityGas.updateForces(preFarPerFrame, preG);
+
+      if (frame % 100 === 0) {
+        flattenToDisk(bodies);
+        flattenToDisk(bodiesVfx);
+        flattenToDisk(bodiesGas);
+      }
+
+      verletAccelerationStep(bodies, preDt);
+      verletAccelerationStep(bodiesVfx, preDt);
+      verletAccelerationStep(bodiesGas, preDt);
     }
 
     // Keep copies of original colors for desaturation lerping
@@ -446,6 +495,9 @@ const SongGalaxy: React.FC<SongGalaxyProps> = ({
     sortedSongs.map(s => getNodeSize(s.energy)),
   [sortedSongs]);
 
+  // Ring assignments for Gargantua mode — maps song.id → { ringIndex, indexInRing, config }.
+  const ringAssignments = useMemo(() => assignSongsToRings(sortedSongs), [sortedSongs]);
+
   // Emotion disc layers — each emotion gets a Y offset, songs orbit within
   const EMOTION_ORDER = ['Frantic', 'Energetic', 'Exuberant', 'Happy', 'Calm', 'Contentment', 'Anxious/Sad', 'Depression'];
   const DISC_SPACING = 120; // Y distance between disc layers (compact)
@@ -498,7 +550,9 @@ const SongGalaxy: React.FC<SongGalaxyProps> = ({
   }, [sortedSongs, orbitalParams, instanceScales]);
   const elapsedRef = useRef(0);
   const expansionRef = useRef(0); // 0 = compact, 1 = exploded
+  const highlightScaleRef = useRef(0); // 0 = no highlight scale, 1 = full highlight scale
   const desatRef = useRef(0); // 0 = full color, 1 = neutral grey
+  const wallClockRef = useRef(45); // starts at 45 to match pre-simulation
 
   // ── Physics + render loop ───────────────────────────────────────
   const accFarDt = useRef(0);
@@ -509,65 +563,87 @@ const SongGalaxy: React.FC<SongGalaxyProps> = ({
     const dt = Math.min(1 / 60, delta) * cfg.timeScale;
     const gConst = cfg.gScale * G;
 
+    // Gargantua transition scalar (0 = full galaxy, 1 = full Gargantua rings).
+    const tT = transitionTRef?.current ?? 0;
+    const galaxyWeight = 1 - tT;
+
+    // Track wall-clock time for physics freeze window
+    wallClockRef.current += Math.min(1 / 60, delta);
+    const wallTime = wallClockRef.current;
+    const physicsActive = wallTime >= cfg.physicsStart && wallTime < cfg.physicsEnd && tT < 0.85;
+
+    // Report time to parent for debug timer overlay
+    onTimeUpdate?.(wallTime, physicsActive);
+
     // Smooth lerp between compact (0) and exploded (1) — computed early for particle desaturation
     const targetExpansion = showEmotionColors ? 1 : 0;
     expansionRef.current += (targetExpansion - expansionRef.current) * 0.04;
     const exp = expansionRef.current;
 
-    // Desaturation factor: galaxy goes neutral when colors are on OR an emotion is highlighted
-    const targetDesat = (showEmotionColors || highlightedEmotion) ? 1 : 0;
+    // Smooth lerp for highlight scale (when emotion is clicked)
+    const targetHighlightScale = (highlightedEmotion && exp < 0.1) ? 1 : 0;
+    highlightScaleRef.current += (targetHighlightScale - highlightScaleRef.current) * 0.08;
+    const hlScale = highlightScaleRef.current;
+
+    // Desaturation factor: galaxy particles always neutral so emotion orb colors pop
+    const targetDesat = 1;
     desatRef.current += (targetDesat - desatRef.current) * 0.06;
     const desat = desatRef.current;
 
     const farPerFrame = Math.max(1, Math.ceil(BODYCOUNT / (120 * 2)));
 
-    // Verlet position step
-    verletPositionStep(sim.bodies, dt);
-    verletPositionStep(sim.bodiesVfx, dt);
-    verletPositionStep(sim.bodiesGas, dt);
+    // Only run physics within the freeze window
+    if (physicsActive) {
+      // Verlet position step
+      verletPositionStep(sim.bodies, dt);
+      verletPositionStep(sim.bodiesVfx, dt);
+      verletPositionStep(sim.bodiesGas, dt);
 
-    // Gravity (subset per frame)
-    accFarDt.current += dt;
-    if (accFarDt.current >= cfg.timeScale / 60) {
-      sim.gravityMain.updateForces(farPerFrame, gConst);
-      sim.gravityVfx.updateForces(farPerFrame * 20, gConst);
-      sim.gravityGas.updateForces(farPerFrame, gConst);
-      accFarDt.current -= cfg.timeScale / 60;
-      updateCounter.current = (updateCounter.current + 1) % 100;
-    }
-
-    // (gravity and opacity ramp removed — values locked in)
-
-    // Flatten to disk periodically
-    if (updateCounter.current === 0) {
-      flattenToDisk(sim.bodies);
-      flattenToDisk(sim.bodiesVfx);
-      flattenToDisk(sim.bodiesGas);
-    }
-
-    // Verlet acceleration step
-    verletAccelerationStep(sim.bodies, dt);
-    verletAccelerationStep(sim.bodiesVfx, dt);
-    verletAccelerationStep(sim.bodiesGas, dt);
-
-    // Update VFX star positions
-    if (starsRef.current) {
-      const pos = starsRef.current.geometry.attributes.position as THREE.BufferAttribute;
-      for (let i = 0; i < BODYCOUNT_VFX; i++) {
-        pos.setXYZ(i, sim.bodiesVfx[i].position.x, sim.bodiesVfx[i].position.y, sim.bodiesVfx[i].position.z);
+      // Gravity (subset per frame)
+      accFarDt.current += dt;
+      if (accFarDt.current >= cfg.timeScale / 60) {
+        sim.gravityMain.updateForces(farPerFrame, gConst);
+        sim.gravityVfx.updateForces(farPerFrame * 20, gConst);
+        sim.gravityGas.updateForces(farPerFrame, gConst);
+        accFarDt.current -= cfg.timeScale / 60;
+        updateCounter.current = (updateCounter.current + 1) % 100;
       }
-      pos.needsUpdate = true;
-      (starsRef.current.material as THREE.ShaderMaterial).uniforms.uOpacity.value = cfg.vfxOpacity;
+
+      // Flatten to disk periodically
+      if (updateCounter.current === 0) {
+        flattenToDisk(sim.bodies);
+        flattenToDisk(sim.bodiesVfx);
+        flattenToDisk(sim.bodiesGas);
+      }
+
+      // Verlet acceleration step
+      verletAccelerationStep(sim.bodies, dt);
+      verletAccelerationStep(sim.bodiesVfx, dt);
+      verletAccelerationStep(sim.bodiesGas, dt);
+    }
+
+    // Update VFX star positions (skip when physics frozen — positions unchanged)
+    if (starsRef.current) {
+      if (physicsActive) {
+        const pos = starsRef.current.geometry.attributes.position as THREE.BufferAttribute;
+        for (let i = 0; i < BODYCOUNT_VFX; i++) {
+          pos.setXYZ(i, sim.bodiesVfx[i].position.x, sim.bodiesVfx[i].position.y, sim.bodiesVfx[i].position.z);
+        }
+        pos.needsUpdate = true;
+      }
+      (starsRef.current.material as THREE.ShaderMaterial).uniforms.uOpacity.value = cfg.vfxOpacity * galaxyWeight;
     }
 
     // Update glow sprite positions (behind song orbs)
     if (glowRef.current) {
-      const pos = glowRef.current.geometry.attributes.position as THREE.BufferAttribute;
-      for (let i = 0; i < BODYCOUNT; i++) {
-        pos.setXYZ(i, sim.bodies[i].position.x, sim.bodies[i].position.y, sim.bodies[i].position.z);
+      if (physicsActive) {
+        const pos = glowRef.current.geometry.attributes.position as THREE.BufferAttribute;
+        for (let i = 0; i < BODYCOUNT; i++) {
+          pos.setXYZ(i, sim.bodies[i].position.x, sim.bodies[i].position.y, sim.bodies[i].position.z);
+        }
+        pos.needsUpdate = true;
       }
-      pos.needsUpdate = true;
-      (glowRef.current.material as THREE.PointsMaterial).opacity = cfg.starOpacity;
+      (glowRef.current.material as THREE.PointsMaterial).opacity = cfg.starOpacity * galaxyWeight;
 
       // Desaturate glow when emotion colors are showing
       const glowCol = glowRef.current.geometry.attributes.color as THREE.BufferAttribute;
@@ -581,14 +657,16 @@ const SongGalaxy: React.FC<SongGalaxyProps> = ({
       }
     }
 
-    // Update gas positions
+    // Update gas positions (skip when physics frozen)
     if (gasRef.current) {
-      const pos = gasRef.current.geometry.attributes.position as THREE.BufferAttribute;
-      for (let i = 0; i < BODYCOUNT_GAS; i++) {
-        pos.setXYZ(i, sim.bodiesGas[i].position.x, sim.bodiesGas[i].position.y, sim.bodiesGas[i].position.z);
+      if (physicsActive) {
+        const pos = gasRef.current.geometry.attributes.position as THREE.BufferAttribute;
+        for (let i = 0; i < BODYCOUNT_GAS; i++) {
+          pos.setXYZ(i, sim.bodiesGas[i].position.x, sim.bodiesGas[i].position.y, sim.bodiesGas[i].position.z);
+        }
+        pos.needsUpdate = true;
       }
-      pos.needsUpdate = true;
-      (gasRef.current.material as THREE.PointsMaterial).opacity = cfg.gasOpacity;
+      (gasRef.current.material as THREE.PointsMaterial).opacity = cfg.gasOpacity * galaxyWeight;
       (gasRef.current.material as THREE.PointsMaterial).size = cfg.gasSize;
 
       // Desaturate gas clouds when emotion colors are showing
@@ -663,8 +741,9 @@ const SongGalaxy: React.FC<SongGalaxyProps> = ({
             if (isHovered) color.lerp(new THREE.Color('#ffffff'), 0.3);
           }
         } else {
-          // Blend in with galaxy — subtle warm white
-          color.set(isDimmed ? '#1a1a2a' : isHovered ? '#ffffff' : '#c8b8d0');
+          // Default state — show emotion colors
+          color.set(emotionColors[song.primaryEmotion] || '#ffffff');
+          if (isHovered) color.lerp(new THREE.Color('#ffffff'), 0.3);
         }
 
         const ic = meshRef.current.instanceColor!;
@@ -678,11 +757,35 @@ const SongGalaxy: React.FC<SongGalaxyProps> = ({
         }
 
         let s = instanceScales[i] * orbScaleMult;
+        // Scale up highlighted emotion orbs even when colors are off (smooth lerp)
+        if (!isDimmed) s *= 1 + hlScale * 2; // 1x → 3x
         if (isSelected) s *= 1.8;
         else if (isHovered) s *= 1.3;
         else if (isDimmed) s *= 0.6;
 
-        dummy.makeTranslation(x, y, z);
+        // Blend galaxy orbital position with emotion-ring position by transitionT
+        // using a quadratic bezier whose midpoint biases toward Gargantua's center.
+        // Songs on inner rings (ringIndex 0) finish first for a staggered arrival.
+        _galaxyPos.set(x, y, z);
+        const assignment = ringAssignments.get(song.id);
+        if (assignment && tT > 0.0001) {
+          computeRingOrbitPosition(assignment, t, _ringPos);
+
+          const staggerLead = 0.18;
+          const staggerPerRing = staggerLead / 7; // 8 rings, spread across [0, 0.18]
+          const localT = Math.max(0, Math.min(1, (tT - assignment.ringIndex * staggerPerRing) / (1 - staggerLead)));
+          const eased = localT * localT * (3 - 2 * localT);
+
+          // Midpoint biased 40% toward Gargantua center (world origin).
+          _bezierMid.copy(_galaxyPos).multiplyScalar(0.4);
+          _bezierA.copy(_galaxyPos).lerp(_bezierMid, eased);
+          _bezierB.copy(_bezierMid).lerp(_ringPos, eased);
+          _finalPos.copy(_bezierA).lerp(_bezierB, eased);
+        } else {
+          _finalPos.copy(_galaxyPos);
+        }
+
+        dummy.makeTranslation(_finalPos.x, _finalPos.y, _finalPos.z);
         dummy.scale(new THREE.Vector3(s, s, s));
         meshRef.current.setMatrixAt(i, dummy);
       }

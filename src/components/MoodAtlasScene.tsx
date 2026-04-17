@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect, useCallback, Component, ErrorInfo, ReactNode } from 'react';
+import React, { useState, useRef, useEffect, useCallback, useMemo, Component, ErrorInfo, ReactNode } from 'react';
 import { Canvas, useFrame, useThree } from '@react-three/fiber';
 import { OrbitControls, PerspectiveCamera, Billboard } from '@react-three/drei';
 import { OrbitControls as OrbitControlsImpl } from 'three-stdlib';
@@ -10,6 +10,8 @@ import { Song } from '@/data/mockSongs';
 import { CityCluster, CityChartSong } from '@/data/cityChartData';
 import { ViewMode } from './Header';
 import { SecurityManager } from '@/utils/security';
+import CRTPostProcessing from './CRTPostProcessing';
+import GargantuaBackground from './GargantuaBackground';
 import * as THREE from 'three';
 
 // Error boundary for Canvas/Three.js errors
@@ -233,13 +235,18 @@ const FadeGroup: React.FC<{
   return <group ref={groupRef} rotation={[tilt && !visible ? 0.3 : 0, 0, 0]}>{children}</group>;
 };
 
-// Fires callback after first frame renders
+// Fires callback after scene has settled (a few frames in, to avoid initial color flash)
 const SceneReadyNotifier: React.FC<{ onReady?: () => void }> = ({ onReady }) => {
   const called = useRef(false);
+  const frameCount = useRef(0);
   useFrame(() => {
     if (!called.current && onReady) {
-      called.current = true;
-      onReady();
+      frameCount.current++;
+      // Wait a few frames for materials/colors to initialize
+      if (frameCount.current > 10) {
+        called.current = true;
+        onReady();
+      }
     }
   });
   return null;
@@ -386,6 +393,46 @@ const CameraAnimator: React.FC<{
   return null;
 };
 
+// Transition driver: smoothly lerps a 0→1 scalar ref toward the target value.
+// Must live inside <Canvas> because useFrame only runs in the R3F tree.
+const TransitionDriver: React.FC<{
+  target: number;
+  transitionTRef: React.MutableRefObject<number>;
+  durationOn?: number;
+  durationOff?: number;
+}> = ({ target, transitionTRef, durationOn = 2.8, durationOff = 2.4 }) => {
+  useFrame((_, delta) => {
+    const current = transitionTRef.current;
+    if (current === target) return;
+    const duration = target > current ? durationOn : durationOff;
+    const step = delta / duration;
+    if (target > current) {
+      transitionTRef.current = Math.min(target, current + step);
+    } else {
+      transitionTRef.current = Math.max(target, current - step);
+    }
+  });
+  return null;
+};
+
+// Watches transitionTRef and calls onChange whenever the mid-transition threshold
+// is crossed, so CRT can mount/unmount in response (ref values don't trigger
+// React rerenders on their own).
+const CRTGateWatcher: React.FC<{
+  transitionTRef: React.MutableRefObject<number>;
+  onChange: (gated: boolean) => void;
+}> = ({ transitionTRef, onChange }) => {
+  const last = useRef(false);
+  useFrame(() => {
+    const gated = transitionTRef.current > 0.5;
+    if (gated !== last.current) {
+      last.current = gated;
+      onChange(gated);
+    }
+  });
+  return null;
+};
+
 // Starfield cubemap skybox — Solar System Scope 8K converted to cubemap faces (CC-BY 4.0)
 const StarfieldSkybox: React.FC<{ visible: boolean }> = ({ visible }) => {
   const { scene } = useThree();
@@ -451,6 +498,7 @@ interface MoodAtlasSceneProps {
   onHighlightEmotion?: (emotion: string | null) => void;
   showEmotionColors?: boolean;
   onToggleEmotionColors?: () => void;
+  gargantua?: boolean;
 }
 
 const MoodAtlasScene: React.FC<MoodAtlasSceneProps> = ({
@@ -472,6 +520,7 @@ const MoodAtlasScene: React.FC<MoodAtlasSceneProps> = ({
   onHighlightEmotion,
   showEmotionColors,
   onToggleEmotionColors,
+  gargantua = false,
 }) => {
   const [targetCameraPos, setTargetCameraPos] = useState<THREE.Vector3 | null>(null);
   const [targetLookAt, setTargetLookAt] = useState<THREE.Vector3 | null>(null);
@@ -480,7 +529,28 @@ const MoodAtlasScene: React.FC<MoodAtlasSceneProps> = ({
   const cameraRef = useRef<THREE.PerspectiveCamera | null>(null);
   const hoveredSongRef = useRef<Song | null>(null);
   const hoverInfoRef = useRef<HTMLDivElement>(null);
+  const timerRef = useRef<HTMLDivElement>(null);
+  const [sceneReady, setSceneReady] = useState(false);
 
+  // Gargantua transition: 0 = galaxy, 1 = Gargantua. Frame-driven lerp via
+  // <TransitionDriver /> mounted inside the Canvas below.
+  const transitionTRef = useRef(0);
+  const [crtGated, setCrtGated] = useState(false);
+
+  // One-shot device check: on low-core machines we disable the photon ring +
+  // second-intersection disk to halve the shader's fragment cost. No runtime
+  // quality switching so visuals don't pop mid-session.
+  const reducedGargantua = useMemo(() => {
+    const cores = navigator.hardwareConcurrency ?? 4;
+    return cores <= 4;
+  }, []);
+
+
+  const handleTimeUpdate = useCallback((wallTime: number, physicsActive: boolean) => {
+    if (timerRef.current) {
+      timerRef.current.textContent = `${wallTime.toFixed(1)}s${physicsActive ? '' : ' (frozen)'}`;
+    }
+  }, []);
 
   const handleExamine = (emotion: string, color: string, emotionSongs: Song[]) => {
     onExamine?.(emotion, color, emotionSongs);
@@ -501,18 +571,23 @@ const MoodAtlasScene: React.FC<MoodAtlasSceneProps> = ({
       if (song) {
         const titleColor = isExamining ? 'text-black' : 'text-white';
         const artistColor = isExamining ? 'text-black/60' : 'text-gray-400';
-        const hintColor = isExamining ? 'text-black/80' : 'text-purple-400';
         // Sanitize external data to prevent XSS
         const safeTitle = SecurityManager.sanitizeInput(song.title);
         const safeArtist = SecurityManager.sanitizeInput(song.artist);
         hoverInfoRef.current.innerHTML = `
-          <div class="${titleColor} font-bold">${safeTitle}</div>
-          <div class="${artistColor}">${safeArtist}</div>
-          <div class="${hintColor}">Click to view details</div>
+          <div style="cursor:pointer" onmouseenter="this.style.opacity='0.8'" onmouseleave="this.style.opacity='1'" >
+            <div class="song-title ${titleColor} font-bold" style="display:inline-flex;align-items:center;gap:6px;transition:opacity 0.15s">${safeTitle}
+              <svg style="color:${isExamining ? 'rgba(0,0,0,0.4)' : 'rgba(255,255,255,0.4)'}" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path>
+                <polyline points="15 3 21 3 21 9"></polyline>
+                <line x1="10" y1="14" x2="21" y2="3"></line>
+              </svg>
+            </div>
+            <div class="${artistColor}">${safeArtist}</div>
+          </div>
         `;
       } else {
-        const placeholderColor = isExamining ? 'text-black italic' : 'text-gray-500 italic';
-        hoverInfoRef.current.innerHTML = `<div class="${placeholderColor}">Hover over a dot for info</div>`;
+        // Keep last hovered song visible so user can click the text
       }
     }
   };
@@ -555,18 +630,23 @@ const MoodAtlasScene: React.FC<MoodAtlasSceneProps> = ({
       if (song) {
         const titleColor = isExamining ? 'text-black' : 'text-white';
         const artistColor = isExamining ? 'text-black/60' : 'text-gray-400';
-        const hintColor = isExamining ? 'text-black/80' : 'text-purple-400';
         // Sanitize data from Deezer API to prevent XSS
         const safeTitle = SecurityManager.sanitizeInput(song.title);
         const safeArtist = SecurityManager.sanitizeInput(song.artist);
         hoverInfoRef.current.innerHTML = `
-          <div class="${titleColor} font-bold">${safeTitle}</div>
-          <div class="${artistColor}">${safeArtist}</div>
-          <div class="${hintColor}">Click to view details</div>
+          <div style="cursor:pointer" onmouseenter="this.style.opacity='0.8'" onmouseleave="this.style.opacity='1'" >
+            <div class="song-title ${titleColor} font-bold" style="display:inline-flex;align-items:center;gap:6px;transition:opacity 0.15s">${safeTitle}
+              <svg style="color:${isExamining ? 'rgba(0,0,0,0.4)' : 'rgba(255,255,255,0.4)'}" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path>
+                <polyline points="15 3 21 3 21 9"></polyline>
+                <line x1="10" y1="14" x2="21" y2="3"></line>
+              </svg>
+            </div>
+            <div class="${artistColor}">${safeArtist}</div>
+          </div>
         `;
       } else {
-        const placeholderColor = isExamining ? 'text-black italic' : 'text-gray-500 italic';
-        hoverInfoRef.current.innerHTML = `<div class="${placeholderColor}">Hover over a dot for info</div>`;
+        // Keep last hovered song visible so user can click the text
       }
     }
   };
@@ -581,7 +661,7 @@ const MoodAtlasScene: React.FC<MoodAtlasSceneProps> = ({
       setTargetCameraPos(new THREE.Vector3(0, 0, 150));
       setTargetLookAt(new THREE.Vector3(0, 0, 0));
     } else {
-      setTargetCameraPos(new THREE.Vector3(0, 1500, 3500));
+      setTargetCameraPos(new THREE.Vector3(0, 700, 1800));
       setTargetLookAt(new THREE.Vector3(0, 0, 0));
     }
   }, [viewMode]);
@@ -667,7 +747,7 @@ const MoodAtlasScene: React.FC<MoodAtlasSceneProps> = ({
       : '#0a0a0f';
 
   const isExamining = examineMode || cityExamineMode;
-  const isDiscoverMode = viewMode === 'discover';
+
 
   return (
     <div
@@ -676,10 +756,10 @@ const MoodAtlasScene: React.FC<MoodAtlasSceneProps> = ({
     >
       <CanvasErrorBoundary>
         <Canvas
-          camera={{ position: [0, 1500, 3500], fov: 60 }}
-          style={{ background: 'transparent' }}
+          camera={{ position: [0, 700, 1800], fov: 60 }}
+          style={{ background: 'transparent', opacity: sceneReady ? 1 : 0, transition: 'opacity 0.3s ease-in' }}
         >
-        <PerspectiveCamera ref={cameraRef} makeDefault position={[0, 1500, 3500]} near={1} far={50000} />
+        <PerspectiveCamera ref={cameraRef} makeDefault position={[0, 700, 1800]} near={1} far={50000} />
         
         {/* Lighting setup */}
         <ambientLight intensity={0.2} />
@@ -693,18 +773,28 @@ const MoodAtlasScene: React.FC<MoodAtlasSceneProps> = ({
         <pointLight position={[-10, -10, -5]} intensity={0.5} color="#ff00ff" />
         <pointLight position={[10, -10, 5]} intensity={0.5} color="#00ffff" />
 
-        <SceneReadyNotifier onReady={onReady} />
+        <SceneReadyNotifier onReady={() => { setSceneReady(true); onReady?.(); }} />
 
-        {/* Starfield cubemap skybox */}
-        <StarfieldSkybox visible={!isExamining} />
+        {/* Background: Personal mode uses Gargantua shader (owns starfield + lensing);
+            Discover mode uses the built-in starfield skybox. Examine: neither. */}
+        {viewMode === 'personal' && !isExamining && (
+          <GargantuaBackground transitionTRef={transitionTRef} reduced={reducedGargantua} />
+        )}
+        {viewMode === 'discover' && !isExamining && (
+          <StarfieldSkybox visible={true} />
+        )}
 
         {/* Camera animation */}
-        <CameraAnimator 
-          targetPosition={targetCameraPos} 
+        <CameraAnimator
+          targetPosition={targetCameraPos}
           targetLookAt={targetLookAt}
           controlsRef={controlsRef}
           onComplete={clearCameraTargets}
         />
+
+        {/* Gargantua transition driver — lerps transitionTRef toward target. */}
+        <TransitionDriver target={gargantua ? 1 : 0} transitionTRef={transitionTRef} />
+        <CRTGateWatcher transitionTRef={transitionTRef} onChange={setCrtGated} />
 
         {/* Controls */}
         <OrbitControls
@@ -728,8 +818,8 @@ const MoodAtlasScene: React.FC<MoodAtlasSceneProps> = ({
         {/* Linear zoom - constant speed scroll through the scene */}
         <LinearZoom controlsRef={controlsRef} wheelSpeed={viewMode === 'discover' ? 3 : 3} pinchSpeed={viewMode === 'discover' ? 3.5 : 4} maxIn={viewMode === 'discover' ? 180 : 8000} maxOut={viewMode === 'discover' ? 30 : 5000} resetKey={`${viewMode}-${resetTrigger}-${zoomResetCounter}`} disabled={!!targetCameraPos} />
 
-        {/* Personal view - Spinning disc galaxy (hidden instantly when examining) */}
-        {viewMode === 'personal' && !examineMode && (
+        {/* Personal view - stays mounted to avoid re-running pre-sim on switch */}
+        <group visible={viewMode === 'personal' && !examineMode}>
           <SongGalaxy
             songs={songs}
             onSongClick={handleSongClick}
@@ -738,8 +828,11 @@ const MoodAtlasScene: React.FC<MoodAtlasSceneProps> = ({
             highlightedEmotion={highlightedEmotion}
             showEmotionColors={showEmotionColors}
             onExamine={handleExamine}
+            onTimeUpdate={handleTimeUpdate}
+            gargantua={gargantua}
+            transitionTRef={transitionTRef}
           />
-        )}
+        </group>
 
         {/* Personal examine mode - grid of songs */}
         {examineMode && (
@@ -783,6 +876,9 @@ const MoodAtlasScene: React.FC<MoodAtlasSceneProps> = ({
             selectedSongId={selectedCitySong?.id}
           />
         )}
+
+        {/* CRT post-processing — only affects the 3D Canvas, not HTML overlays */}
+        {!isExamining && !crtGated && <CRTPostProcessing />}
         </Canvas>
       </CanvasErrorBoundary>
 
@@ -799,14 +895,20 @@ const MoodAtlasScene: React.FC<MoodAtlasSceneProps> = ({
         />
       )}
 
+
       {/* Galaxy tuning controls - personal mode only */}
 
       {/* Hover info */}
-      <div className="absolute bottom-4 left-1/2 -translate-x-1/2 z-10">
-        <div ref={hoverInfoRef} className="font-mono text-xs text-center min-h-[48px]">
-          <div className={isExamining ? 'text-black italic' : 'text-gray-500 italic'}>
-            {isDiscoverMode ? 'Hover over a city for info' : 'Hover over a dot for info'}
-          </div>
+      <div className="absolute bottom-4 left-4 z-10">
+        <div
+          ref={hoverInfoRef}
+          className="font-mono text-sm text-left min-h-[48px] cursor-pointer"
+          onClick={() => {
+            if (hoveredSongRef.current) {
+              onSongSelect?.(hoveredSongRef.current);
+            }
+          }}
+        >
         </div>
       </div>
 

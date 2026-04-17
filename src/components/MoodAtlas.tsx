@@ -33,6 +33,7 @@ const MoodAtlas: React.FC = () => {
   const [selectedCitySong, setSelectedCitySong] = useState<CityChartSong | null>(null);
   const [highlightedEmotion, setHighlightedEmotion] = useState<string | null>(null);
   const [showEmotionColors, setShowEmotionColors] = useState(false);
+  const [gargantua, setGargantua] = useState(false);
 
   useEffect(() => {
     // Reclassify songs using current Thayer model thresholds
@@ -83,6 +84,8 @@ const MoodAtlas: React.FC = () => {
     setCityExamineMode(null);
     setSelectedSong(null);
     setSelectedCitySong(null);
+
+    setGargantua(false);
 
     if (mode === 'discover') {
       loadCityCharts();
@@ -135,6 +138,8 @@ const MoodAtlas: React.FC = () => {
         viewMode={viewMode}
         onViewModeChange={handleViewModeChange}
         isLoadingCities={isLoadingCities}
+        gargantuaActive={gargantua}
+        onGargantuaToggle={() => setGargantua(v => !v)}
       />
 
       <main className="h-screen">
@@ -164,6 +169,7 @@ const MoodAtlas: React.FC = () => {
           onHighlightEmotion={setHighlightedEmotion}
           showEmotionColors={showEmotionColors}
           onToggleEmotionColors={() => setShowEmotionColors(v => !v)}
+          gargantua={gargantua}
         />
 
         {/* Error display for Discover mode */}
