@@ -81,8 +81,8 @@ const SongNode: React.FC<SongNodeProps> = ({
           color={color}
           emissive={color}
           emissiveIntensity={hovered ? emissiveIntensity + 0.5 : emissiveIntensity}
-          transparent
-          opacity={0.8}
+          transparent={false}
+          opacity={1.0}
           metalness={0.1}
           roughness={0.1}
         />

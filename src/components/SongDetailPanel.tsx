@@ -19,15 +19,7 @@ const SongDetailPanel: React.FC<SongDetailPanelProps> = ({ song, onClose, examin
   useEffect(() => {
     let cancelled = false;
 
-    // If song already has a preview URL (e.g., from Deezer), use it directly
-    if (song?.previewUrl) {
-      setPreviewUrl(song.previewUrl);
-      setIsLoadingPreview(false);
-      setPlaybackError(null);
-      return;
-    }
-
-    // Search iTunes by artist + title as fallback
+    // Search iTunes by artist + title
     const searchByArtistTitle = () => {
       if (!song?.artist || !song?.title) return Promise.resolve();
       const query = encodeURIComponent(`${song.artist} ${song.title}`);
@@ -40,7 +32,7 @@ const SongDetailPanel: React.FC<SongDetailPanelProps> = ({ song, onClose, examin
         });
     };
 
-    // Try iTunes lookup by trackId first, then fall back to search
+    // Always use iTunes for previews (Deezer URLs expire)
     if (song?.trackId) {
       setIsLoadingPreview(true);
       setPreviewUrl(null);
