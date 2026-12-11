@@ -9,6 +9,7 @@ interface EmotionSidebarProps {
   isExamining: boolean;
   showEmotionColors: boolean;
   onToggleEmotionColors: () => void;
+  onOpenDetailed?: () => void;
 }
 
 const EmotionSidebar: React.FC<EmotionSidebarProps> = ({
@@ -19,6 +20,7 @@ const EmotionSidebar: React.FC<EmotionSidebarProps> = ({
   isExamining,
   showEmotionColors,
   onToggleEmotionColors,
+  onOpenDetailed,
 }) => {
   const [collapsed, setCollapsed] = useState(false);
   const contentRef = useRef<HTMLDivElement>(null);
@@ -71,7 +73,7 @@ const EmotionSidebar: React.FC<EmotionSidebarProps> = ({
           className="overflow-hidden transition-all duration-200 ease-out"
           style={{ maxHeight: collapsed ? 0 : (contentHeight ?? 500) }}
         >
-          <div className="mt-2">
+          <div className="mt-2 flex flex-col gap-1">
             {sorted.map(([emotion, emotionSongs]) => {
               const color = emotionColors[emotion] || '#ffffff';
               const isActive = highlightedEmotion === emotion;
@@ -79,8 +81,10 @@ const EmotionSidebar: React.FC<EmotionSidebarProps> = ({
               return (
                 <div
                   key={emotion}
-                  className={`flex items-center justify-between py-1.5 px-2 rounded cursor-pointer transition-all ${
-                    isActive ? 'bg-white/10' : 'hover:bg-white/5'
+                  className={`flex items-center justify-between py-1.5 px-2 rounded-md cursor-pointer transition-all border select-none ${
+                    isActive
+                      ? 'bg-white/20 border-white/20'
+                      : 'bg-white/[0.06] border-white/[0.06] hover:bg-white/[0.12] hover:border-white/15 active:bg-white/20'
                   }`}
                   onClick={() => onHighlightEmotion(isActive ? null : emotion)}
                   onDoubleClick={() => onExamine(emotion, color, emotionSongs)}
@@ -117,6 +121,17 @@ const EmotionSidebar: React.FC<EmotionSidebarProps> = ({
           </div>
         </div>
       </div>
+
+      {/* Detailed mode: its own box under Emotions, same width */}
+      {onOpenDetailed && (
+        <button
+          onClick={onOpenDetailed}
+          className="mt-2 w-56 backdrop-blur-md bg-white/20 border border-white/10 rounded-lg px-4 py-2.5 font-mono text-xs text-white hover:bg-white/30 active:bg-white/35 transition-colors text-left flex items-center justify-between"
+        >
+          <span>Detailed view</span>
+          <span className="text-white/60">→</span>
+        </button>
+      )}
     </div>
   );
 };

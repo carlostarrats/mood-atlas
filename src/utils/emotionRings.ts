@@ -29,16 +29,24 @@ export interface RingConfig {
  */
 export const DISK_OUTER_RADIUS = 250;
 
-/** 8 rings, one per Thayer emotion, each tilted on a distinct axis. */
+/**
+ * 8 bands, one per Thayer emotion. They share the accretion disk's plane
+ * (15° tilt, matching DISK_TILT in the Gargantua shader) with only a slight
+ * per-band wobble, so songs read as matter swirling into the black hole rather
+ * than separate gyroscope rings floating around it.
+ */
+const diskAxis = (dx: number, dz: number) =>
+  new THREE.Vector3(dx, Math.cos(0.2618), Math.sin(0.2618) + dz).normalize();
+
 export const RING_CONFIGS: RingConfig[] = [
-  { emotion: 'Happy',       axis: new THREE.Vector3( 0.00,  1.00,  0.00).normalize(), baseRadius: DISK_OUTER_RADIUS * 2.50, color: '#ffff00', angularSpeed:  0.055 },
-  { emotion: 'Exuberant',   axis: new THREE.Vector3( 0.30,  0.90,  0.31).normalize(), baseRadius: DISK_OUTER_RADIUS * 3.00, color: '#ff8800', angularSpeed:  0.048 },
-  { emotion: 'Energetic',   axis: new THREE.Vector3(-0.35,  0.85,  0.40).normalize(), baseRadius: DISK_OUTER_RADIUS * 3.50, color: '#ff0080', angularSpeed:  0.041 },
-  { emotion: 'Frantic',     axis: new THREE.Vector3( 0.65,  0.60,  0.46).normalize(), baseRadius: DISK_OUTER_RADIUS * 4.00, color: '#ff0000', angularSpeed: -0.044 },
-  { emotion: 'Calm',        axis: new THREE.Vector3(-0.70,  0.50,  0.51).normalize(), baseRadius: DISK_OUTER_RADIUS * 4.50, color: '#00ffff', angularSpeed:  0.033 },
-  { emotion: 'Contentment', axis: new THREE.Vector3( 0.70,  0.50, -0.51).normalize(), baseRadius: DISK_OUTER_RADIUS * 5.00, color: '#00ff88', angularSpeed:  0.030 },
-  { emotion: 'Anxious/Sad', axis: new THREE.Vector3(-0.55,  0.60, -0.58).normalize(), baseRadius: DISK_OUTER_RADIUS * 5.50, color: '#448aff', angularSpeed: -0.035 },
-  { emotion: 'Depression',  axis: new THREE.Vector3( 0.00,  0.30,  0.95).normalize(), baseRadius: DISK_OUTER_RADIUS * 6.00, color: '#6b46c1', angularSpeed: -0.028 },
+  { emotion: 'Happy',       axis: diskAxis( 0.00,  0.00), baseRadius: DISK_OUTER_RADIUS * 2.40, color: '#ffff00', angularSpeed: 0.070 },
+  { emotion: 'Exuberant',   axis: diskAxis( 0.04,  0.02), baseRadius: DISK_OUTER_RADIUS * 2.90, color: '#ff8800', angularSpeed: 0.060 },
+  { emotion: 'Energetic',   axis: diskAxis(-0.05,  0.03), baseRadius: DISK_OUTER_RADIUS * 3.40, color: '#ff0080', angularSpeed: 0.052 },
+  { emotion: 'Frantic',     axis: diskAxis( 0.07, -0.03), baseRadius: DISK_OUTER_RADIUS * 3.90, color: '#ff0000', angularSpeed: 0.045 },
+  { emotion: 'Calm',        axis: diskAxis(-0.08,  0.05), baseRadius: DISK_OUTER_RADIUS * 4.50, color: '#00ffff', angularSpeed: 0.038 },
+  { emotion: 'Contentment', axis: diskAxis( 0.09, -0.06), baseRadius: DISK_OUTER_RADIUS * 5.10, color: '#00ff88', angularSpeed: 0.033 },
+  { emotion: 'Anxious/Sad', axis: diskAxis(-0.11, -0.04), baseRadius: DISK_OUTER_RADIUS * 5.70, color: '#448aff', angularSpeed: 0.028 },
+  { emotion: 'Depression',  axis: diskAxis( 0.12,  0.08), baseRadius: DISK_OUTER_RADIUS * 6.30, color: '#6b46c1', angularSpeed: 0.024 },
 ];
 
 /** Map from emotion name to its ring config + index. */
@@ -104,7 +112,7 @@ export function computeRingOrbitPosition(
   const { config, indexInRing, ringLength } = assignment;
 
   const golden = 0.6180339887;
-  const radiusJitter = (((indexInRing * golden) % 1) * 2 - 1) * 0.18;
+  const radiusJitter = (((indexInRing * golden) % 1) * 2 - 1) * 0.26;
   const radius = config.baseRadius * (1 + radiusJitter);
 
   const basePhase = (indexInRing / Math.max(ringLength, 1)) * Math.PI * 2;
@@ -121,5 +129,8 @@ export function computeRingOrbitPosition(
   target.set(0, 0, 0);
   target.addScaledVector(_u, Math.cos(theta) * radius);
   target.addScaledVector(_v, Math.sin(theta) * radius);
+  // Thickness: scatter off the plane, thinner near the hole like a real disk.
+  const lift = (((indexInRing * 13 * golden) % 1) * 2 - 1) * radius * 0.07;
+  target.addScaledVector(config.axis, lift);
   return target;
 }

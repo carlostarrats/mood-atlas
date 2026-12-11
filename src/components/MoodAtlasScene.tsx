@@ -71,11 +71,25 @@ const GridOrb: React.FC<{
   isSelected: boolean;
   onSongClick?: (song: Song) => void;
   onSongHover?: (song: Song | null) => void;
-}> = ({ song, x, y, isSelected, onSongClick, onSongHover }) => {
+  appearDelay?: number; // seconds; when set, the orb pops up after this delay
+  visited?: boolean;     // opened earlier this visit: stays white
+}> = ({ song, x, y, isSelected, onSongClick, onSongHover, appearDelay, visited }) => {
   const [hovered, setHovered] = useState(false);
   const pulseRef = useRef<THREE.Mesh>(null);
+  const appearRef = useRef<THREE.Group>(null);
+  const appearT0 = useRef<number | null>(null);
+  const appearing = useRef(appearDelay !== undefined);
 
   useFrame((state) => {
+    if (appearing.current && appearRef.current) {
+      if (appearT0.current === null) appearT0.current = state.clock.elapsedTime;
+      // Each dot flies in from deep space to its spot, like stars rushing past.
+      const p = Math.min(1, Math.max(0, (state.clock.elapsedTime - appearT0.current - (appearDelay ?? 0)) / 0.8));
+      const e = 1 - Math.pow(1 - p, 3);
+      appearRef.current.scale.setScalar(p <= 0 ? 0.0001 : 1);
+      appearRef.current.position.z = -420 * (1 - e);
+      if (p >= 1) { appearing.current = false; appearRef.current.position.z = 0; }
+    }
     // Skip animation logic entirely when not selected (performance optimization)
     if (!isSelected) return;
 
@@ -100,7 +114,7 @@ const GridOrb: React.FC<{
   };
 
   return (
-    <group position={[x, y, 0]}>
+    <group position={[x, y, 0]} ref={appearRef} scale={appearDelay !== undefined ? 0.0001 : 1}>
       <mesh
         onClick={() => onSongClick?.(song)}
         onPointerOver={handlePointerOver}
@@ -108,7 +122,7 @@ const GridOrb: React.FC<{
       >
         <sphereGeometry args={[0.4, 16, 16]} />
         <meshBasicMaterial
-          color={isSelected ? '#ffffff' : '#000000'}
+          color={isSelected || visited ? '#ffffff' : '#000000'}
           transparent
           opacity={1}
         />
@@ -150,7 +164,9 @@ const ExamineGrid: React.FC<{
   onSongClick?: (song: Song) => void;
   onSongHover?: (song: Song | null) => void;
   selectedSongId?: string;
-}> = ({ songs, onSongClick, onSongHover, selectedSongId }) => {
+  appear?: boolean;
+  visitedSongIds?: Set<string>;
+}> = ({ songs, onSongClick, onSongHover, selectedSongId, appear, visitedSongIds }) => {
   const cols = Math.ceil(Math.sqrt(songs.length));
   const spacing = 1.5;
   const offsetX = (cols * spacing) / 2;
@@ -172,8 +188,11 @@ const ExamineGrid: React.FC<{
             x={x}
             y={y}
             isSelected={isSelected}
+            visited={!!visitedSongIds?.has(song.id)}
             onSongClick={onSongClick}
             onSongHover={onSongHover}
+            // Random arrival order (stable per position), spread over ~1.1s.
+            appearDelay={appear ? 0.1 + 1.1 * (((Math.sin(index * 12.9898 + 78.233) * 43758.5453) % 1 + 1) % 1) : undefined}
           />
         );
       })}
@@ -457,6 +476,7 @@ interface ExamineMode {
   emotion: string;
   color: string;
   songs: Song[];
+  instant?: boolean; // opened from Detailed: no camera fly-in, dots pop up in place
 }
 
 interface CityExamineMode {
@@ -499,6 +519,8 @@ interface MoodAtlasSceneProps {
   showEmotionColors?: boolean;
   onToggleEmotionColors?: () => void;
   gargantua?: boolean;
+  onOpenDetailed?: () => void;
+  visitedSongIds?: Set<string>;
 }
 
 const MoodAtlasScene: React.FC<MoodAtlasSceneProps> = ({
@@ -521,6 +543,8 @@ const MoodAtlasScene: React.FC<MoodAtlasSceneProps> = ({
   showEmotionColors,
   onToggleEmotionColors,
   gargantua = false,
+  onOpenDetailed,
+  visitedSongIds,
 }) => {
   const [targetCameraPos, setTargetCameraPos] = useState<THREE.Vector3 | null>(null);
   const [targetLookAt, setTargetLookAt] = useState<THREE.Vector3 | null>(null);
@@ -701,6 +725,16 @@ const MoodAtlasScene: React.FC<MoodAtlasSceneProps> = ({
         controlsRef.current.update();
       }
 
+      if (examineMode.instant && cameraRef.current) {
+        // From Detailed: the screen is already this color, so put the camera
+        // straight in place and let the dots pop up (no fly-through).
+        cameraRef.current.position.set(0, 0, Math.max(cameraZ, 25));
+        cameraRef.current.lookAt(0, 0, 0);
+        controlsRef.current?.update();
+        setTargetCameraPos(null);
+        setTargetLookAt(null);
+        return;
+      }
       setTargetCameraPos(new THREE.Vector3(0, 0, Math.max(cameraZ, 25)));
       setTargetLookAt(new THREE.Vector3(0, 0, 0));
     } else {
@@ -751,7 +785,8 @@ const MoodAtlasScene: React.FC<MoodAtlasSceneProps> = ({
 
   return (
     <div
-      className="w-full h-full relative transition-colors duration-500 ease-out"
+      // From Detailed the screen is already this color, so no fade from dark.
+      className={`w-full h-full relative ${examineMode?.instant ? '' : 'transition-colors duration-500 ease-out'}`}
       style={{ backgroundColor }}
     >
       <CanvasErrorBoundary>
@@ -799,16 +834,17 @@ const MoodAtlasScene: React.FC<MoodAtlasSceneProps> = ({
         {/* Controls */}
         <OrbitControls
           ref={controlsRef}
+          makeDefault
           target={[0, 0, 0]}
           enablePan={true}
           enableZoom={false}
           enableRotate={true}
           enableDamping={true}
-          dampingFactor={0.08}
+          dampingFactor={viewMode === 'personal' && !gargantua && !isExamining ? 0.025 : 0.08}
           panSpeed={2.0}
           rotateSpeed={0.8}
-          autoRotate={false}
-          autoRotateSpeed={0}
+          autoRotate={viewMode === 'personal' && !gargantua && !isExamining}
+          autoRotateSpeed={0.18}
           mouseButtons={{
             LEFT: 0,
             RIGHT: 2,
@@ -831,6 +867,7 @@ const MoodAtlasScene: React.FC<MoodAtlasSceneProps> = ({
             onTimeUpdate={handleTimeUpdate}
             gargantua={gargantua}
             transitionTRef={transitionTRef}
+            wakeEnabled={viewMode === 'personal' && !examineMode}
           />
         </group>
 
@@ -841,6 +878,8 @@ const MoodAtlasScene: React.FC<MoodAtlasSceneProps> = ({
             onSongClick={handleSongClick}
             onSongHover={handleSongHover}
             selectedSongId={selectedSong?.id}
+            appear={!!examineMode.instant}
+            visitedSongIds={visitedSongIds}
           />
         )}
 
@@ -878,7 +917,8 @@ const MoodAtlasScene: React.FC<MoodAtlasSceneProps> = ({
         )}
 
         {/* CRT post-processing — only affects the 3D Canvas, not HTML overlays */}
-        {!isExamining && !crtGated && <CRTPostProcessing />}
+        {/* Off in Detailed: its opaque frame flashed black when a color opened. */}
+        {!isExamining && !crtGated && viewMode !== 'detailed' && <CRTPostProcessing />}
         </Canvas>
       </CanvasErrorBoundary>
 
@@ -892,6 +932,7 @@ const MoodAtlasScene: React.FC<MoodAtlasSceneProps> = ({
           isExamining={!!examineMode}
           showEmotionColors={showEmotionColors ?? false}
           onToggleEmotionColors={onToggleEmotionColors ?? (() => {})}
+          onOpenDetailed={onOpenDetailed}
         />
       )}
 

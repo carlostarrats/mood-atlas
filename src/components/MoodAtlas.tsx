@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import Header, { ViewMode } from './Header';
 import MoodAtlasScene from './MoodAtlasScene';
+import DetailedView from './DetailedView';
 import { Song, mockSongs } from '@/data/mockSongs';
 import { CityCluster, CityChartSong } from '@/data/cityChartData';
 import { fetchAllRegionCharts } from '@/utils/deezerCharts';
@@ -11,6 +12,7 @@ interface ExamineMode {
   emotion: string;
   color: string;
   songs: Song[];
+  instant?: boolean;
 }
 
 interface CityExamineMode {
@@ -22,7 +24,14 @@ const MoodAtlas: React.FC = () => {
   const [songs, setSongs] = useState<Song[]>([]);
   const [resetTrigger, setResetTrigger] = useState(0);
   const [examineMode, setExamineMode] = useState<ExamineMode | null>(null);
+  // Colors opened from Detailed during this visit; resets on reload.
+  const [visitedEmotions, setVisitedEmotions] = useState<Set<string>>(() => new Set());
   const [selectedSong, setSelectedSong] = useState<Song | null>(null);
+  // Songs opened during this visit stay marked in the grid; resets on reload.
+  const [visitedSongIds, setVisitedSongIds] = useState<Set<string>>(() => new Set());
+  useEffect(() => {
+    if (selectedSong) setVisitedSongIds((prev) => (prev.has(selectedSong.id) ? prev : new Set(prev).add(selectedSong.id)));
+  }, [selectedSong]);
 
   // City Galaxies state
   const [viewMode, setViewMode] = useState<ViewMode>('personal');
@@ -95,7 +104,8 @@ const MoodAtlas: React.FC = () => {
 
       // Only force gargantua off when leaving personal; the Header handles
       // setting it explicitly when switching between "My Music" and "Spatial".
-      if (mode !== 'personal') setGargantua(false);
+      // Detailed keeps it, so "Back" returns to Spatial if that's where you came from.
+      if (mode !== 'personal' && mode !== 'detailed') setGargantua(false);
 
       if (mode === 'discover') {
         loadCityCharts();
@@ -177,6 +187,7 @@ const MoodAtlas: React.FC = () => {
 
         <MoodAtlasScene
           songs={songs}
+          visitedSongIds={visitedSongIds}
           resetTrigger={resetTrigger}
           examineMode={examineMode}
           onExamine={handleExamine}
@@ -195,7 +206,21 @@ const MoodAtlas: React.FC = () => {
           showEmotionColors={showEmotionColors}
           onToggleEmotionColors={() => setShowEmotionColors(v => !v)}
           gargantua={gargantua}
+          onOpenDetailed={() => handleViewModeChange('detailed')}
         />
+
+        {/* Detailed mode: emotion panels in 3D on black */}
+        {viewMode === 'detailed' && !examineMode && (
+          <DetailedView
+            songs={songs}
+            visited={visitedEmotions}
+            onOpen={(emotion, color, list) => {
+              setVisitedEmotions((prev) => new Set(prev).add(emotion));
+              setExamineMode({ emotion, color, songs: list, instant: true });
+            }}
+            onBack={() => handleViewModeChange('personal')}
+          />
+        )}
 
         {/* Error display for Discover mode */}
         {viewMode === 'discover' && cityLoadError && !isLoadingCities && (

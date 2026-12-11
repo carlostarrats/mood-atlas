@@ -4,3 +4,5 @@ dist
 .lastfm-cache.json
 .itunes-cache.json
 .deezer-cache.json
+.vercel
+.DS_Store

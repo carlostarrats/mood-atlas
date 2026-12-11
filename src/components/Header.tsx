@@ -1,7 +1,7 @@
 import React from 'react';
 import { RotateCcw, X, Globe, Zap } from 'lucide-react';
 
-export type ViewMode = 'personal' | 'discover';
+export type ViewMode = 'personal' | 'discover' | 'detailed';
 
 interface HeaderProps {
   onHomeClick?: () => void;
@@ -57,32 +57,13 @@ const Header: React.FC<HeaderProps> = ({
                     if (gargantuaActive && onGargantuaToggle) onGargantuaToggle();
                   }}
                   className={`flex items-center gap-2 px-3 py-2 rounded-md cursor-pointer transition-all ${
-                    viewMode === 'personal' && !gargantuaActive
+                    (viewMode === 'personal' || viewMode === 'detailed') && !gargantuaActive
                       ? 'bg-white/20 text-white'
                       : 'text-gray-400 hover:text-white'
                   }`}
                 >
                   <Zap className="w-4 h-4" />
                   <span className="text-xs font-mono">My Music</span>
-                </div>
-                <div
-                  onClick={() => {
-                    if (viewMode !== 'personal') onViewModeChange('personal');
-                    if (!gargantuaActive && onGargantuaToggle) onGargantuaToggle();
-                  }}
-                  className={`flex items-center gap-2 px-3 py-2 rounded-md cursor-pointer transition-all ${
-                    viewMode === 'personal' && gargantuaActive
-                      ? 'bg-white/20 text-white'
-                      : 'text-gray-400 hover:text-white'
-                  }`}
-                  aria-label="Switch to spatial view"
-                >
-                  {/* Circle-with-ring silhouette */}
-                  <svg width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
-                    <circle cx="8" cy="8" r="7" stroke="currentColor" strokeWidth="1" opacity="0.5" />
-                    <circle cx="8" cy="8" r="3.5" fill="currentColor" />
-                  </svg>
-                  <span className="text-xs font-mono">Spatial</span>
                 </div>
                 <div
                   onClick={() => !isLoadingCities && onViewModeChange('discover')}

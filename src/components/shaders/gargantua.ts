@@ -31,7 +31,7 @@ export const gargantuaFragmentShader = /* glsl */ `
   const float DISK_INNER = 3.0 * R_S;
   const float DISK_OUTER = 520.0;
   const float DISK_TILT = 0.2618;           // 15°
-  const float DISK_THICK = 32.0;            // half-thickness in world units
+  const float DISK_THICK = 40.0;            // half-thickness in world units
 
   varying vec2 vUv;
 
@@ -107,12 +107,12 @@ export const gargantuaFragmentShader = /* glsl */ `
 
       vec2 p2 = vec2(dot(P, u), dot(P, v));
       float r = length(p2);
-      if (r < DISK_INNER || r > DISK_OUTER) continue;
+      if (r < DISK_INNER - 25.0 || r > DISK_OUTER) continue;
 
       float h = dot(P, normal);
       float vertical = exp(-h * h / (DISK_THICK * DISK_THICK * 0.35));
 
-      float innerFade = smoothstep(DISK_INNER, DISK_INNER + 40.0, r);
+      float innerFade = smoothstep(DISK_INNER - 25.0, DISK_INNER + 240.0, r);
       float outerFade = smoothstep(DISK_OUTER, DISK_OUTER - 140.0, r);
       float radialMask = innerFade * outerFade;
 
@@ -160,14 +160,16 @@ export const gargantuaFragmentShader = /* glsl */ `
     if (along < 0.0) return textureCube(uStarfield, rayDir).rgb;
     vec3 perp = toBH - rayDir * along;
     float b = length(perp);
-    if (b < CRIT_B) return vec3(0.0);
+    // Feathered shadow: stars dim gradually into the hole instead of a hard cut.
+    float shadow = smoothstep(CRIT_B * 0.75, CRIT_B * 1.6, b);
+    if (shadow <= 0.0) return vec3(0.0);
     vec3 perpDir = normalize(perp);
     float weak = 2.0 * R_S / b;
     float strong = 4.0 * R_S / b;
     float factor = smoothstep(CRIT_B, CRIT_B * 4.0, b);
     float alpha = mix(strong, weak, factor) * uLensingStrength;
     vec3 lensed = normalize(rayDir - perpDir * alpha);
-    return textureCube(uStarfield, lensed).rgb;
+    return textureCube(uStarfield, lensed).rgb * shadow;
   }
 
   float photonRing(vec3 rayDir, vec3 toBH) {
@@ -175,11 +177,17 @@ export const gargantuaFragmentShader = /* glsl */ `
     if (along < 0.0) return 0.0;
     vec3 perp = toBH - rayDir * along;
     float b = length(perp);
-    float delta = (b - CRIT_B) / (R_S * 0.055);
-    return exp(-delta * delta) * uPhotonIntensity;
+    // Soft core plus a wide halo so the ring always reads as glow, never a line.
+    float dCore = (b - CRIT_B * 1.12) / (R_S * 0.45);
+    float dHalo = (b - CRIT_B * 1.1) / (R_S * 1.1);
+    float core = exp(-dCore * dCore) * 0.38;
+    float halo = exp(-dHalo * dHalo) * 0.35;
+    float inside = smoothstep(CRIT_B * 0.8, CRIT_B * 1.05, b);
+    return (core + halo * inside) * uPhotonIntensity;
   }
 
   void main() {
+    vec3 color_haze = vec3(0.0);
     vec3 ray = cameraRay(vUv);
     vec3 toBH = BH_CENTER - uCameraPos;
 
@@ -223,12 +231,36 @@ export const gargantuaFragmentShader = /* glsl */ `
     disk.rgb *= uDiskEmergence;
     disk.a   *= uDiskEmergence;
 
+    // Dim the disk smoothly as rays approach the shadow so the hole's edge is
+    // a gradient from every viewing angle (face-on included), never a cutout.
+    {
+      float along = dot(toBH, ray);
+      vec3 perp = toBH - ray * max(along, 0.0);
+      float b = length(perp);
+      float edge = smoothstep(CRIT_B * 0.75, CRIT_B * 2.1, b);
+      edge = edge * edge * (3.0 - 2.0 * edge);
+      disk.rgb *= edge;
+      disk.a   *= mix(0.6, 1.0, edge);
+    }
+
     float ring = photonRing(ray, toBH);
-    vec3 ringColor = vec3(1.0, 0.97, 0.90) * ring * 3.4;
+    vec3 ringColor = vec3(1.0, 0.86, 0.68) * ring * 1.6;
+
+    // Ambient haze around the hole: a wide, warm falloff that blurs the
+    // silhouette from every viewing angle.
+    {
+      float along = dot(toBH, ray);
+      vec3 perp = toBH - ray * max(along, 0.0);
+      float b = length(perp);
+      float haze = exp(-pow(max(b - CRIT_B * 0.9, 0.0) / (R_S * 3.2), 1.6));
+      haze *= smoothstep(CRIT_B * 0.95, CRIT_B * 1.6, b);
+      color_haze = vec3(0.55, 0.36, 0.22) * haze * 0.22 * uDiskEmergence;
+    }
 
     vec3 color = stars * (1.0 - clamp(disk.a, 0.0, 1.0));
     color += disk.rgb;
     color += ringColor;
+    color += color_haze;
 
     float tonemapMix = uTransitionT;
     if (tonemapMix > 0.001) {
