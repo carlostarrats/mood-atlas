@@ -26,7 +26,7 @@ const GargantuaBackground: React.FC<GargantuaBackgroundProps> = ({
   // Load the cubemap once on mount.
   useEffect(() => {
     const loader = new THREE.CubeTextureLoader();
-    loader.setPath('/starfield/');
+    loader.setPath(`${import.meta.env.BASE_URL}starfield/`);
     const tex = loader.load(['px.jpg', 'nx.jpg', 'py.jpg', 'ny.jpg', 'pz.jpg', 'nz.jpg']);
     tex.colorSpace = THREE.SRGBColorSpace;
     starfieldRef.current = tex;
