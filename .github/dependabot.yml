@@ -1,0 +1,14 @@
+# Bundle Dependabot's pull requests into one per week instead of one per library.
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      security-fixes:
+        applies-to: security-updates
+        patterns: ["*"]
+      updates:
+        applies-to: version-updates
+        patterns: ["*"]

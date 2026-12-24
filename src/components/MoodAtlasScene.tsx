@@ -462,7 +462,7 @@ const StarfieldSkybox: React.FC<{ visible: boolean }> = ({ visible }) => {
       return;
     }
     const loader = new THREE.CubeTextureLoader();
-    loader.setPath('/starfield/');
+    loader.setPath(`${import.meta.env.BASE_URL}starfield/`);
     const tex = loader.load(['px.jpg', 'nx.jpg', 'py.jpg', 'ny.jpg', 'pz.jpg', 'nz.jpg']);
     tex.colorSpace = THREE.SRGBColorSpace;
     scene.background = tex;
